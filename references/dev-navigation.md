@@ -1,7 +1,7 @@
 # 阶段导航（Dev Navigation）
 
 > **定位**：**指路，不替用户跑**。用户问"下一步该做什么 / 现在进行到哪了 / 帮我串起完整流程 / 失败后该回哪一步"时，本专项只输出阶段检测与下一步建议，**不调用其他子技能、不写代码、不产出 artifact**。
-> **触发**："下一步该做什么"、"what's next"、"现在在哪一步"、"帮我串起来"、"从需求到交付"、"完整跑一遍"、`--status` / `--next` / `--recover`。
+> **触发**："下一步该做什么"、"what's next"、"现在在哪一步"、"帮我串起来"、"从需求到交付"、"完整跑一遍"、"看状态" / "下一步做什么" / "失败后回哪一步"（自然语言触发，本专项无独立 CLI）。
 > **与任务拆解的关系**：`task-decomposition-and-execution` 负责把任务拆成 Wave 并执行；本专项负责**流程级导航**——检测当前所处阶段并推荐下一动作，二者互补：拆解在前，导航贯穿全程。
 
 ## 第一步：检测当前阶段（现扫现答，不维护状态文件）
@@ -20,7 +20,7 @@
 
 扫描路径（按项目实际存在取其一）：
 - `.design-context.md` / `specs/` / `docs/specs/` / `{PROJECT_ROOT}/.ai-memory/handoff.md`
-- `.claude/artifacts/{designs,plans,fixes}/`（若项目使用）
+- 项目自有的产物目录（designs / plans / fixes 等，若项目使用）
 - `.ai-memory/` 下 topics / session_memory / daily（见 `project-memory-management`）
 
 ## 第二步：输出当前状态与下一步

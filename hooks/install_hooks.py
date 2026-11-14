@@ -26,11 +26,29 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 
+# 生成物 "_comment" 追加标记（与 scripts/init_deploy.py 的 GENERATED_COMMENT_SUFFIX 同口径）
+GENERATED_COMMENT_SUFFIX = (" ｜ 【自动生成】占位符已替换为真实机器路径，勿手改；"
+                            "换机 / 换项目 / 技能升级后重跑部署器覆盖本文件即可。")
+
+
+def _fix_stdio():
+    """安装器可能被单独复制执行（不随 ledger_common），故本地实现 UTF-8 输出。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
 
 def main():
+    _fix_stdio()
     parser = argparse.ArgumentParser(
         description="hooks.json 占位符替换安装器",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -94,6 +112,12 @@ def main():
             os.path.dirname(input_path), "hooks.installed.json"
         )
         output_path = os.path.abspath(output_path)
+        # 输出与输入同文件且未显式 --in-place ⇒ 静默覆盖已安装配置（.bak 都不生成）
+        if output_path == os.path.abspath(input_path):
+            print("[INSTALL-HOOKS] 错误：输出路径与输入模板相同（%s）；"
+                  "若确要原地覆盖请显式传 --in-place（会自动备份 .bak）"
+                  % output_path, file=sys.stderr)
+            return 1
 
     # 读取模板
     try:
@@ -113,6 +137,19 @@ def main():
     result = raw
     for placeholder, value in replacements.items():
         result = result.replace(placeholder, value)
+
+    # _comment 保真：占位符替换会一并改写顶层 "_comment"（真实路径被描述成"占位符"而自相矛盾）；
+    # 用模板原文回填并追加「自动生成」标记——与 scripts/init_deploy.py 同口径（配对契约同源）。
+    try:
+        origin_comment = json.loads(raw).get("_comment") or ""
+    except ValueError:
+        origin_comment = ""
+    if origin_comment:
+        m = re.search(r'"_comment"\s*:\s*"((?:[^"\\]|\\.)*)"', result)
+        if m:
+            tail = origin_comment + GENERATED_COMMENT_SUFFIX
+            result = (result[:m.start()] + '"_comment": ' + json.dumps(tail, ensure_ascii=False)
+                      + result[m.end():])
 
     # 验证 JSON 合法性
     try:

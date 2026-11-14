@@ -6,16 +6,19 @@
 - .php  → php -l（本环境退出码对语法错误仍为 0，故以 stdout 含 "Parse error"/"Errors parsing" 判定）
 - .java → javac 单文件**语法级**编译：仅白名单语法错计为命中；cannot find symbol /
           package ... does not exist 等依赖类错误一律忽略，避免缺依赖误报
-- .py   → python -m py_compile
+- .py   → compile() 语法解析（零产物，不写 __pycache__）
 - 其他扩展名不处理。
-非阻塞：发现语法错误时 exit 1（warning，回显 AI），不阻断已完成的写入。
+非阻塞：发现语法错误时经 PostToolUse JSON 契约回显 AI（exit 0），不阻断已完成的写入。
 故障降级：解释器/编译器不可解析时静默 exit 0，避免误报卡住工作。
 """
 import sys
 import os
-import json
 import shutil
 import subprocess
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # PHP 可执行文件探测协议（对齐 references/cms-development.md「PHP 可执行文件探测协议」）：
 # 严禁硬编码唯一路径，按优先级链解析，换机/换用户/跨平台可用。
@@ -119,47 +122,57 @@ def filter_java_syntax_errors(text):
 
 
 def check_java(javac_bin, path):
-    """javac 单文件语法级检查：只返回白名单命中的语法错行（依赖类错误不计）。"""
+    """javac 单文件语法级检查：只返回白名单命中的语法错行（依赖类错误不计）。
+
+    `-encoding UTF-8` 必须显式：javac 默认按平台编码（中文 Windows=GBK）解析源文件，
+    UTF-8 无 BOM 的 .java 被按 GBK 解读 ⇒ 语法错形态畸变，白名单漏报真实错误。
+    临时目录 finally 清理：旧实现从不删除，每次检查泄漏一个含 .class 的目录。
+    """
+    import shutil
     import tempfile
     out_dir = tempfile.mkdtemp(prefix="dev-expert-javac-")
     try:
-        r = subprocess.run(
-            [javac_bin, "-proc:none", "-nowarn", "-d", out_dir, path],
-            capture_output=True, text=True, timeout=30,
-        )
-    except Exception:
-        return []
-    return filter_java_syntax_errors((r.stdout or "") + (r.stderr or ""))
+        try:
+            r = subprocess.run(
+                [javac_bin, "-proc:none", "-nowarn", "-encoding", "UTF-8",
+                 "-d", out_dir, path],
+                capture_output=True, text=True, timeout=25,  # 平台 timeout=30，留 5s 余量
+            )
+        except Exception:
+            return []
+        return filter_java_syntax_errors((r.stdout or "") + (r.stderr or ""))
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
 
 
 def check_py(python_bin, path):
-    """python -m py_compile 语法检查：非零退出即语法错。"""
+    """语法检查：compile() 解析（零产物，不写 __pycache__）；仅语法错算命中。"""
     if not python_bin:
         return []
+    code = ("import sys;compile(open(sys.argv[1],encoding='utf-8',errors='replace').read(),"
+            "sys.argv[1],'exec')")
     try:
         r = subprocess.run(
-            [python_bin, "-m", "py_compile", path],
-            capture_output=True, text=True, timeout=30,
+            [python_bin, "-c", code, path],
+            capture_output=True, text=True, timeout=25,  # 平台 timeout=30，留 5s 余量
         )
     except Exception:
         return []
     if r.returncode == 0:
         return []
     text = ((r.stderr or "") + (r.stdout or "")).strip()
+    if not any(m in text for m in ("SyntaxError", "IndentationError", "TabError")):
+        return []                      # 非语法原因（编码/IO/权限）不判语法错
     lines = [ln for ln in text.splitlines() if ln.strip()]
-    return lines[-3:] or ["py_compile 失败（退出码 %s）" % r.returncode]
+    return lines[-3:]
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -182,7 +195,7 @@ def main():
         try:
             r = subprocess.run(
                 [php_bin, "-l", path],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=25,  # 平台 timeout=30，留 5s 余量
             )
         except Exception:
             return 0
@@ -190,9 +203,7 @@ def main():
         # 本环境 php -l 退出码对语法错误仍为 0（异常），但 stdout 含 Parse error 可靠。
         # 成功信息 "No syntax errors detected" 不含 "Parse error"，不会误判。
         if "Parse error" in out or "Errors parsing" in out:
-            print("[LINT-FAIL] php -l 发现语法错误：")
-            print(out.strip())
-            return 1  # warning，回显给 AI
+            LC.emit_context(["[LINT-FAIL] php -l 发现语法错误：", out.strip()])
         return 0
 
     # ---- .java ----
@@ -202,20 +213,18 @@ def main():
             return 0  # 无 javac 环境：静默跳过
         hits = check_java(javac_bin, path)
         if hits:
-            print("[LINT-FAIL] javac 发现 Java 语法错误（已忽略依赖缺失类错误）：")
-            for h in hits:
-                print("  " + h)
-            return 1
+            lines = ["[LINT-FAIL] javac 发现 Java 语法错误（已忽略依赖缺失类错误）："]
+            lines += ["  " + h for h in hits]
+            LC.emit_context(lines)
         return 0
 
     # ---- .py ----
     if ext == ".py":
         hits = check_py(resolve_python(), path)
         if hits:
-            print("[LINT-FAIL] py_compile 发现 Python 语法错误：")
-            for h in hits:
-                print("  " + h)
-            return 1
+            lines = ["[LINT-FAIL] Python 语法错误："]
+            lines += ["  " + h for h in hits]
+            LC.emit_context(lines)
         return 0
 
     return 0

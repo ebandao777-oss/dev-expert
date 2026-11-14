@@ -10,6 +10,11 @@
 
 覆盖扩展名：.php / .py / .js / .jsx / .ts / .tsx / .java / .go / .sh / .bash
 
+**判定边界（有意收窄）**：只判「服务端外发调用」＋「明确敏感来源」（超全局 /
+`request.*` / `req.*` / 环境凭证）。浏览器侧 `fetch`/`axios`/`XMLHttpRequest` 与
+裸变量名 `token`/`password` 不纳入——前者目标域静态不可判、后者在正常鉴权代码高频
+出现，一并拦会使 `hook-allow` 逃生阀常态化；这部分交 `code-review`/`threat-modeling`。
+
 豁免 / 逃生阀：
   1. 目标扩展名不在覆盖集 → 放行；2. 内容含 hook-allow 标记 → 放行；
   3. 任何异常 → 放行（失败放行，绝不误阻断）。
@@ -21,33 +26,37 @@
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 EXTS = (".php", ".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".go", ".sh", ".bash")
 ALLOW_MARK = "hook-allow"
-WINDOW = 5
+WINDOW = 3
 
-# --- 外发调用（拼接构造，避免完整字面量） ---
+# --- 外发调用（拼接构造，避免完整字面量；只收服务端外发） ---
 _SEND = re.compile(
     "curl" + "_exec|curl" + "_multi|fsock" + "open|"
     "requests?\\.(?:get|post|put|patch)|url" + "lib\\.request|http\\.client|"
     "urlopen\\s*\\(|"
-    "fetch\\s*\\(|axios\\.|XMLHttp" + "Request|\\.ajax\\s*\\(|send" + "Beacon\\s*\\(|"
     "Http" + "Client|URL" + "Connection|Rest" + "Template|Ok" + "Http|"
-    "http\\.(?:Get|Post|Head|NewRequest)\\s*\\(|mail\\s*\\(|"
-    "(?:^|[\\s;&|])curl\\s|(?:^|[\\s;&|])wget\\s",
+    "http\\.(?:Get|Post|Head|NewRequest)\\s*\\(|mail\\s*\\(",
     re.IGNORECASE,
 )
 
-# --- 敏感来源：用户输入 或 凭证变量（须与外发同现才命中） ---
+# --- 敏感来源：用户输入 或 环境凭证（须与外发同现才命中） ---
+# 裸变量名（token/password/session_id）有意不收：正常鉴权代码高频出现，误拦会迫使
+# 逃生阀常态化；前端 fetch/axios 同理不纳入本钩子（交 code-review/threat-modeling）。
 _SENS = re.compile(
     "\\$_(?:GET|POST|REQUEST|COOKIE|FILES)\\b|"
     "request\\.(?:form|args|json|data|values|get_json)\\b|"
     "req\\.(?:body|query|params|cookies)\\b|"
     "process\\.env\\.[A-Za-z_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CRED)[A-Za-z_]*|"
-    "(?:pass" + "word|pass" + "wd|tok" + "en|sec" + "ret|api" + "_key|api" + "key|"
-    "access" + "_key|private" + "_key|credential|session" + "_id)[A-Za-z_]*\\b",
+    "os\\.environ(?:\\[[^\\]]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CRED)[^\\]]*\\]"
+    "|\\.get\\(\\s*['\"][^'\"]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CRED))|"
+    "getenv\\(\\s*['\"][^'\"]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|CRED)",
     re.IGNORECASE,
 )
 
@@ -80,17 +89,12 @@ def scan(text):
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    LC.fix_stdio()
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    ti = data.get("tool_input") or {}
-    if not isinstance(ti, dict):
-        return 0
+    ti = LC.tool_input_of(data)
     path = ti.get("filePath") or ti.get("file_path") or ti.get("path") or ""
     if not path or os.path.splitext(str(path))[1].lower() not in EXTS:
         return 0

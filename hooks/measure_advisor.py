@@ -11,7 +11,7 @@
 但在 Agent 即将解读结果时把风险送达。
 
 送达通道：PostToolUse 的裸 stdout 不回传 Agent；JSON `hookSpecificOutput.additionalContext`
-可达（平台以 `<system-reminder>` 注入），本包 `rule_ref_guard.py` 为同类先例。
+可达（平台以 `<system-reminder>` 注入），本包 `step_ref_guard.py` 为同类先例。
 
 检查项（命中其一即提示；恒 exit 0）：
 - A. 出现 `Get-Content` 且**未带** `-Encoding`，且同命令含计数类操作（`Measure-Object` / `.Count` /
@@ -25,9 +25,14 @@
 逃生阀与失败放行：取不到命令字段 / 含 hook-allow / 任何异常 → 静默 exit 0（不输出）。
 退出码：恒 0（提示型，不阻断）。
 """
+import os
 import sys
 import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 ALLOW_MARK = "hook-allow"
 CMD_KEYS = ("command", "cmd", "script")
@@ -89,15 +94,11 @@ def collect(cmd):
 
 def main():
     _fix_stdout_encoding()
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     if not isinstance(tool_input, dict):
         tool_input = {}
     src = tool_input or data

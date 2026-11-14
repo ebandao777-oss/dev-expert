@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""PostToolUse hook (GLOBAL): 写 .java 后做 Java 版本兼容性静态扫描（对齐 Rules §6 精神）。
+"""PostToolUse hook (GLOBAL): 写 .java 后做 Java 版本兼容性静态扫描（对齐 版本兼容精神）。
 
 对标 php8_compat.py：纯模式匹配，不依赖外部构建工具、不跑编译。
 项目 Java 目标版本探测（自文件目录向上最多 6 级）：
@@ -11,8 +11,11 @@
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 特性 → 最低 Java 版本（命中且项目版本低于该值才告警）
 FEATURES = [
@@ -94,6 +97,49 @@ def detect_project_java_version(start_dir):
     return None
 
 
+def _clean_java(text):
+    """剥离注释与字符串/字符/文本块字面量**内容**（定界符保留），防注释与文档串误报。
+
+    文本块三引号定界符保留——它本身就是被检测特性（Java 15 文本块），
+    剥内容即可消除「字符串里提到 var/strip」的 advisory 噪音而不漏真特性。
+    """
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        three = text[i:i + 3]
+        if three == '"""':
+            out.append('"""')
+            end = text.find('"""', i + 3)
+            i = n if end < 0 else end + 3
+            continue
+        if text[i:i + 2] == '//':
+            end = text.find('\n', i)
+            i = n if end < 0 else end
+            continue
+        if text[i:i + 2] == '/*':
+            end = text.find('*/', i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        if ch in ('"', "'"):
+            out.append(ch)
+            j = i + 1
+            while j < n:
+                if text[j] == '\\':
+                    j += 2
+                    continue
+                if text[j] == ch:
+                    j += 1
+                    break
+                j += 1
+            out.append(ch)
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
 def scan(text, project_version):
     hits = []
     for rx, minv, label in FEATURES:
@@ -106,15 +152,11 @@ def scan(text, project_version):
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -138,11 +180,10 @@ def main():
     except Exception:
         return 0
 
-    hits = scan(text, project_version)
+    hits = scan(_clean_java(text), project_version)
     if hits:
-        print("[JAVA-COMPAT-WARN] 发现 Java 版本兼容隐患（项目目标 Java %d）：" % project_version)
-        for h in hits:
-            print("  - " + h)
+        LC.emit_context(["[JAVA-COMPAT-WARN] 发现 Java 版本兼容隐患（项目目标 Java %d）：" % project_version]
+                        + ["  - " + h for h in hits])
     return 0
 
 

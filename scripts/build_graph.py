@@ -17,7 +17,7 @@ import re
 import sys
 import time
 
-# ---------- 默认排除目录（规划 §5.6 #7） ----------
+# ---------- 默认排除目录（图谱排除目录约定） ----------
 DEFAULT_EXCLUDE_DIRS = {
     # 依赖/构建产物
     'vendor', 'node_modules', 'dist', 'build', '__pycache__', '.cache',
@@ -75,12 +75,18 @@ def load_exclude_dirs(root, extra=None):
     return dirs
 
 # ---------- 纳入图谱的源码扩展名（遍历与新鲜度检测须一致） ----------
-SRC_EXTS = ('.php', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
+# .inc/.phtml/.php3~5 必须入图：不成节点则 include 边指向不存在节点（边-节点不一致），
+# 且消费者 graph_impact 的 CODE_EXT 含这些扩展 ⇒ 编辑 CMS 模板文件后 --query 永远空返回。
+SRC_EXTS = ('.php', '.phtml', '.php3', '.php4', '.php5', '.inc',
+            '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx',
             '.py', '.java', '.htm', '.html', '.css', '.scss', '.less')
 
 # ---------- 抽取正则（PHP/JS，v1 一等支持） ----------
-RE_REQ_STMT = re.compile(r"(?:require|include)(?:_once)?\s*\(?\s*(.+?)\s*\)?\s*;", re.I | re.S)
-RE_STR = re.compile(r"['\"]([^'\"]+)['\"]")
+# 词边界：`preinclude(`/blade `@include(` 的子串不得被当 include 语句
+RE_REQ_STMT = re.compile(r"(?<![\w$@])(?:require|include)(?:_once)?\s*\(?\s*(.+?)\s*\)?\s*;",
+                         re.I | re.S)
+# 支持转义引号/反斜杠：`"D:\\web\\inc.php"` 旧正则只取到 `D:\` 一段 → 错误路径
+RE_STR = re.compile(r"['\"]((?:[^'\"\\]|\\.)+)['\"]")
 RE_DYNAMIC_MARK = re.compile(r"\$\w+")  # 变量拼路径（如 $base . '/x'）→ 抽不出
 RE_CLASS = [
     re.compile(r"(?:class|interface|trait|enum)\s+(\w+)(?:\s+extends\s+(\w+))?(?:\s+implements\s+([\w\s,]+))?"),
@@ -265,9 +271,11 @@ def strip_php_comments(text):
                     break
             i += 1
         if cut >= 0:
-            # 行注释符前需为行首空白或语句结束符，否则视为字符串/URL 内
+            # 行注释符前须为行首空白或语句结束符；结束符含 `, [ ] = ( :`——
+            # 多行数组里的注释 head 以 `,` 结尾，漏剥会让注释内伪符号变成假边。
             head = line[:cut].rstrip()
-            if head == '' or head.endswith((';', '}', '{', ')', '?')):
+            if head == '' or head.endswith(
+                    (';', '}', '{', ')', '?', ',', '[', ']', '=', '(', ':')):
                 out.append(line[:cut])
                 continue
         out.append(line)
@@ -483,28 +491,35 @@ def parse_composer(root):
 
 
 def fqn_to_file(fqn, composer, root):
-    """按 PSR-4 / PSR-0 把完全限定类名映射到文件路径；找不到返回 None。"""
+    """按 PSR-4 / PSR-0 把完全限定类名映射到文件路径；找不到返回 None。
+
+    文件不存在时返回 None（禁返回"预期路径"）：旧实现返回预期路径，
+    `add_edge_if_exists` 会为每个解析得到但缺失的文件记一条 dangling——
+    框架项目的 use/new 声明量大，meta.dangling_edges 膨胀成数百条噪声，
+    稀释真实悬空信号（include 类悬空仍照常记录）。
+    空前缀（`"": "src/"`）按根映射处理（`pref == ''` 特判），
+    否则 `startswith('' + '\\')` 恒 False，根映射永不生效。
+    """
     fqn = fqn.lstrip('\\')
-    parts = fqn.split('\\')
     # PSR-4：最长前缀匹配
     for pref in sorted(composer['psr4'], key=len, reverse=True):
-        if fqn == pref or fqn.startswith(pref + '\\'):
+        if pref == '' or fqn == pref or fqn.startswith(pref + '\\'):
             rest = fqn[len(pref):].lstrip('\\').split('\\')
             d = composer['psr4'][pref]
             rel = os.path.normpath(os.path.join(d, *rest)) + '.php'
             if os.path.isfile(os.path.join(root, rel)):
                 return rel.replace(os.sep, '/')
-            return rel.replace(os.sep, '/')  # 即便文件暂缺也返回预期路径（标悬空）
+            return None  # 前缀命中但文件缺失：不建边、不记 dangling
     # PSR-0：每段映射（\ 和 _ 都转目录分隔符，PSR-0 规范）
     for pref in sorted(composer['psr0'], key=len, reverse=True):
-        if fqn == pref or fqn.startswith(pref + '\\'):
+        if pref == '' or fqn == pref or fqn.startswith(pref + '\\'):
             rest = fqn[len(pref):].lstrip('\\').replace('\\', '/').replace('_', '/')
             rest_parts = [p for p in rest.split('/') if p]
             d = composer['psr0'][pref]
             rel = os.path.normpath(os.path.join(d, *rest_parts)) + '.php'
             if os.path.isfile(os.path.join(root, rel)):
                 return rel.replace(os.sep, '/')
-            return rel.replace(os.sep, '/')
+            return None
     return None
 
 
@@ -520,11 +535,20 @@ def resolve_module(spec, lang, rel, root):
     src_dir = os.path.dirname(rel_native)
     src_full = os.path.join(root, src_dir) if src_dir else root
     if lang == 'py':
-        parts = spec.split('.')
-        if parts and parts[0] == '':
-            parts = parts[1:]  # 去前导点（.models）
+        # 相对导入：前导点数＝上溯层数（`.`=同目录，`..`=上一级）；
+        # 只剥一个空段会把 `from ..pkg.models` 按同目录解析而漏边。
+        lead = len(spec) - len(spec.lstrip('.'))
+        parts = [p for p in spec.split('.') if p]
+        bases = [src_full, root]
+        if lead:
+            up = src_full
+            for _ in range(max(0, lead - 1)):
+                up = os.path.dirname(up)
+            bases = [up, root]
         cands = []
-        for base in (src_full, root):
+        for base in bases:
+            if not parts:
+                continue
             cands.append(os.path.join(base, *parts) + '.py')
             cands.append(os.path.join(base, *parts, '__init__.py'))
         for c in cands:
@@ -565,15 +589,36 @@ def resolve_module(spec, lang, rel, root):
         c = os.path.join(root, relp)
         if os.path.isfile(c):
             return os.path.relpath(c, root).replace(os.sep, '/')
-        # 包路径相对源码根（com/x/Y.java 可能位于 root 下任意 java/ 子目录），递归搜索
-        for dp, _, fns in os.walk(root):
-            if any(x in dp for x in _EXCLUDE_DIRS):
-                continue
-            cand = os.path.join(dp, relp)
-            if os.path.isfile(cand):
-                return os.path.relpath(cand, root).replace(os.sep, '/')
+        # 包路径相对源码根：查包索引缓存（懒建一次），禁每个 import 都全盘 os.walk
+        # （O(imports×files) 在大 Java 项目构建中显著变慢）
+        for rel in _java_pkg_index(root):
+            if rel == relp or rel.endswith('/' + relp):
+                return rel
         return None
     return None
+
+
+# root -> [rel, ...]（root 下全部 .java，懒建缓存一次，供 import 解析查表）
+_JAVA_PKG_INDEX = {}
+
+
+def _java_pkg_index(root):
+    """root 下全部 .java 的 rel 清单（懒建缓存）。
+
+    排除用**路径段精确匹配**（禁子串：`build ⊂ rebuild/builder`、
+    `dist ⊂ distinct`、`.git ⊂ .github` 会把合法目录的 Java 文件漏掉）。
+    """
+    idx = _JAVA_PKG_INDEX.get(root)
+    if idx is not None:
+        return idx
+    idx = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in _EXCLUDE_DIRS and not d.startswith('.')]
+        for fn in fns:
+            if fn.endswith('.java'):
+                idx.append(os.path.relpath(os.path.join(dp, fn), root).replace(os.sep, '/'))
+    _JAVA_PKG_INDEX[root] = idx
+    return idx
 
 
 def resolve_tp_import(spec, root, const_table):
@@ -671,7 +716,7 @@ def extract_file(path, root, const_table=None):
         funcs = []
         for m in RE_CLASS[1].finditer(code):
             funcs.append(m.group(1))
-        # calls：new X() / X::const（跨文件才记，规划 §4 敏感边约束）
+        # calls：new X() / X::const（跨文件才记，敏感边约束）
         # 注：$obj->method() 抽不出类名（变量非类型，静态分析边界），属动态调用漏抽，
         #     由 G2' grep 复核兜底；保留 new/:: 两类可静态解析类名的调用。
         calls = []
@@ -759,42 +804,74 @@ def extract_file(path, root, const_table=None):
 
 
 def _acquire_lock(root, max_wait=10, stale_timeout=60):
-    """获取构建锁，防多进程并发构建。等待 max_wait 秒，超 stale_timeout 的锁视为僵尸强制接管。"""
+    """获取构建锁，防多进程并发构建。
+
+    等待 max_wait 秒后**仍未获得 ⇒ 返回 False**（调用方须放弃构建或降级只读查询）：
+    旧实现睡满 max_wait 后照样强写锁文件 ⇒ >10s 的构建必然出现双持有，两个进程
+    交错写同一 tmp 后 os.replace 装入半写内容，graph.json 损坏。
+    超 stale_timeout 的锁视为僵尸强制接管。
+    """
     lock_path = os.path.join(root, '.ai-memory', 'knowledge-graph', '.lock')
     for _ in range(max_wait):
         if os.path.isfile(lock_path):
             try:
                 age = time.time() - os.path.getmtime(lock_path)
                 if age > stale_timeout:
-                    break  # 僵尸锁，强制接管
+                    try:
+                        os.remove(lock_path)  # 僵尸锁：先删再 O_EXCL 占位
+                    except OSError:
+                        pass
+                    break  # 强制接管
             except Exception:
                 break
             time.sleep(1)
         else:
             break
+    else:
+        return False  # 等待期满锁仍被持有：禁强写（双持有即半写文件）
     try:
         os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-        with open(lock_path, 'w') as f:
+        # O_EXCL 原子占位：check-then-write 之间不留 TOCTOU 窗口
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             f.write(str(os.getpid()))
         return True
+    except FileExistsError:
+        return False
     except Exception:
         return False
 
 
 def _release_lock(root):
-    """释放构建锁。"""
+    """释放构建锁（仅删自己持有的：锁内容 pid 与当前进程一致才删）。"""
     lock_path = os.path.join(root, '.ai-memory', 'knowledge-graph', '.lock')
     try:
         if os.path.isfile(lock_path):
-            os.remove(lock_path)
+            with open(lock_path, encoding='utf-8') as f:
+                holder = f.read().strip()
+            if holder == str(os.getpid()):
+                os.remove(lock_path)
     except Exception:
         pass
 
 
 def build(root):
-    """全量构建。返回 (graph, meta, symbols)。"""
+    """全量构建。返回 (graph, meta, symbols)。
+
+    锁获取失败（他进程持有中）⇒ 抛 RuntimeError（调用方降级只读查询），
+    禁无视锁继续写（双持有 ⇒ 半写文件）。finally 保证锁释放（异常不泄漏锁）。
+    """
     out_dir = os.path.join(root, '.ai-memory', 'knowledge-graph')
-    _acquire_lock(root)  # 并发锁：防多进程同时构建（超 60s 僵尸锁强制接管）
+    if not _acquire_lock(root):  # 并发锁：防多进程同时构建（超 60s 僵尸锁强制接管）
+        raise RuntimeError('knowledge-graph 构建锁被其它进程持有，放弃本次构建')
+    try:
+        return _build_locked(root, out_dir)
+    finally:
+        _release_lock(root)
+
+
+def _build_locked(root, out_dir):
+    """持锁构建主体（由 build() 包锁生命周期）。"""
     os.makedirs(out_dir, exist_ok=True)
     files = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -821,7 +898,8 @@ def build(root):
     edges = []      # {from, to, kind}
     edge_keys = set()  # 边去重键集合（B-4）：(from, to, kind) 精确去重，避免重复 require 产生重复边
     decisions = {}  # 复合键 "rel::id" -> {id, text, file, line}（决策记忆方案A：@decision 锚点）
-    symbols = {}    # name -> {file, line}
+    symbols = {}    # name -> {file, line}（首个定义；同名多定义见 symbol_dupes）
+    symbol_dupes = {}  # name -> [file, ...]（同名类多文件定义：CMS 多模块常见，禁后者覆盖）
     fqn_symbols = {}  # FQN -> file（命名空间类，覆盖 composer 框架）
     dangling = []
     orphan_symbols = []
@@ -832,7 +910,11 @@ def build(root):
     for rel, ex in extracted.items():
         ns = ex['namespace']
         for c in ex['classes']:
-            symbols[c['name']] = {'file': rel, 'line': c['line']}
+            prev = symbols.get(c['name'])
+            if prev and prev['file'] != rel:
+                symbol_dupes.setdefault(c['name'], [prev['file']]).append(rel)
+            elif not prev:
+                symbols[c['name']] = {'file': rel, 'line': c['line']}
             if ns:
                 fqn_symbols[(ns + '\\' + c['name']).lower()] = rel
         nodes[rel] = {'file': rel, 'classes': [c['name'] for c in ex['classes']],
@@ -854,7 +936,10 @@ def build(root):
                 return  # 项目外绝对路径，不纳入图谱
         if kind == 'include':
             include_total += 1
-        if target_rel and os.path.exists(os.path.join(root, target_rel)):
+        # 目标须**已入图**（在 nodes 内）：仅磁盘存在不够——.inc/.phtml 等曾被
+        # SRC_EXTS 漏收 ⇒ 边指向不存在节点（边-节点不一致，query 子图同样不一致）
+        if (target_rel and target_rel in nodes
+                and os.path.exists(os.path.join(root, target_rel))):
             if any(d in target_rel.split('/') for d in _EXCLUDE_DIRS):
                 return
             if kind == 'include':
@@ -886,16 +971,23 @@ def build(root):
 
     for rel, ex in extracted.items():
         for c in ex['classes']:
-            if c.get('extends'):
-                ext = c['extends']
-                # extends 可能是短名(同文件/全局)或 FQN
-                tgt = None
-                if '\\' in ext:
-                    tgt = fqn_symbols.get(ext.lower()) or fqn_to_file(ext, COMPOSER, root)
-                elif ext in symbols:
-                    tgt = symbols[ext]['file']
-                if tgt:
-                    add_edge_if_exists(rel, tgt, 'extends')
+            # extends 与 implements 均建「extends」类上游边（与 Java 路径同语义）：
+            # implements 此前已抽取却从不建边 ⇒「改接口反查实现类」对 PHP 完全失效
+            for kw in ('extends', 'implements'):
+                ref = c.get(kw)
+                if not ref:
+                    continue
+                for one in re.split(r'\s*,\s*', ref):
+                    one = one.strip()  # 正则捕获含尾随空白（`BaseI `），禁直接查符号表
+                    if not one:
+                        continue
+                    tgt = None
+                    if '\\' in one:
+                        tgt = fqn_symbols.get(one.lower()) or fqn_to_file(one, COMPOSER, root)
+                    elif one in symbols and one not in symbol_dupes:
+                        tgt = symbols[one]['file']  # 同名多定义禁猜（宁缺勿错）
+                    if tgt:
+                        add_edge_if_exists(rel, tgt, 'extends')
         for inc in ex['includes']:
             add_edge_if_exists(rel, inc.replace(os.sep, '/'), 'include')
         # use 导入解析（composer PSR-4 框架核心机制）
@@ -947,20 +1039,24 @@ def build(root):
             trel = os.path.normpath(os.path.join(os.path.dirname(rel), a))
             add_edge_if_exists(rel, trel.replace(os.sep, '/'), 'asset')
         for call in ex['calls']:
-            # 跨文件调用边（仅当目标符号在别处定义）
-            if call in symbols and symbols[call]['file'] != rel:
+            # 跨文件调用边（仅当目标符号在别处定义；同名多定义禁猜）
+            if (call in symbols and call not in symbol_dupes
+                    and symbols[call]['file'] != rel):
                 key = (rel, symbols[call]['file'], 'calls')
                 if key not in edge_keys:
                     edge_keys.add(key)
                     edges.append({'from': rel, 'to': symbols[call]['file'],
                                   'kind': 'calls', 'symbol': call})
-        # 决策锚点边（方案A）：file --decision--> decision 锚点（graph.md 展示用；
-        # query 不依赖此边遍历，改由子图文件集直接筛 graph['decisions']，防子图爆炸）
+        # 决策锚点边（graph.md 展示用；query 改由子图文件集筛 decisions，不遍历此边）。
+        # 经 edge_keys 去重：重复 @decision 同 id 曾产生重复边并污染子图。
         for d in ex.get('decisions') or []:
-            edges.append({'from': rel, 'to': 'decision:%s::%s' % (rel, d['id']),
-                          'kind': 'decision'})
+            key = (rel, 'decision:%s::%s' % (rel, d['id']), 'decision')
+            if key in edge_keys:
+                continue
+            edge_keys.add(key)
+            edges.append({'from': rel, 'to': key[1], 'kind': 'decision'})
 
-    # 孤儿检测（规划 §5.6② 仅告警不裁决）：定义了但无人 extends/use/calls 引用的符号
+    # 孤儿检测（仅告警不裁决）：定义了但无人 extends/use/calls 引用的符号
     referenced = set()
     for ex in extracted.values():
         for c in ex['classes']:
@@ -989,8 +1085,11 @@ def build(root):
         'lsp_available': lsp,
         'accuracy_report': {
             'edges_total': len(edges),
-            'edges_valid': len([e for e in edges if os.path.exists(
-                os.path.join(root, e['to']))]) if edges else 0,
+            # decision 边指向 `decision:` 伪节点（非磁盘文件），禁计入有效性判据
+            # （旧实现把它们判成无效边 ⇒ edges_valid 恒少于 total，指标虚低误导）
+            'edges_valid': len([e for e in edges
+                                if e['kind'] != 'decision' and os.path.exists(
+                                    os.path.join(root, e['to']))]) if edges else 0,
             'edges_dangling': len(dangling),
             'symbols_total': len(symbols),
             'symbols_resolved': len(symbols),
@@ -1005,12 +1104,15 @@ def build(root):
         },
         'dangling_edges': dangling,
         'orphan_symbols': orphan_symbols,
+        # 同名符号多定义（extends/calls 解析遇歧义已跳过；查询仍返首个定义——
+        # 多候选查询属后续增强，此处先保证可观测）
+        'symbol_conflicts': symbol_dupes,
         'script_hash': file_hash(os.path.abspath(__file__)),
         # composer.json 哈希：autoload 映射改了 must 重建（extends/use 边依赖 PSR-4 映射）
         'composer_hash': file_hash(os.path.join(root, 'composer.json'))
             if os.path.isfile(os.path.join(root, 'composer.json')) else None,
     }
-    # 原子写（规划 §5.5）
+    # 原子写（原子写约定）
     _atomic_write(os.path.join(out_dir, 'graph.json'), graph)
     _atomic_write(os.path.join(out_dir, 'meta.json'), meta)
     _atomic_write(os.path.join(out_dir, 'symbols.json'), symbols)
@@ -1024,14 +1126,26 @@ def build(root):
 
 
 def _atomic_write(path, obj):
-    tmp = path + '.tmp'
+    # tmp 名带 pid：固定名 `x.json.tmp` 会让两个进程交错写同一 tmp，
+    # os.replace 后装入半写内容 ⇒ graph.json 损坏（锁之外的二道防）
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    payload = json.dumps(obj, ensure_ascii=False, indent=2)
     with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+        f.write(payload)
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        # 目标被瞬时占用（索引/扫描）时退回直接覆盖写，并清理临时文件
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(payload)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _write_markdown(path, graph, root):
-    """graph.md 人类兜底（agent 不加载，规划 §10）。"""
+    """graph.md 人类兜底（agent 不加载，人类兜底视图）。"""
     lines = ['# 项目结构图谱（人类可读兜底，agent 不加载）', '']
     for rel, n in graph['nodes'].items():
         lines.append(f"- {rel}  [classes: {', '.join(n['classes']) or '-'}]")
@@ -1050,7 +1164,7 @@ def _write_markdown(path, graph, root):
 
 
 def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=False, max_nodes=80):
-    """§9 查询接口 + 环检测，返回裁剪子图。
+    """查询接口 + 环检测，返回裁剪子图。
 
     all_cycles: False=仅检测 direction 可达闭包内的环（与「只警告已遍历子图」一致，
     down=依赖闭包/up=被依赖闭包互不越界）；True=对全图做有向 DFS 环检测，任意查询全局预警循环依赖
@@ -1062,6 +1176,9 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
         entry = q
     elif q in symbols:
         entry = symbols[q]['file']
+        # 同名多定义：symbols.json 只含首个定义，须并列报出其余候选（禁静默只返一个）
+        for _f in (meta or {}).get('symbol_conflicts', {}).get(q, []):
+            print(f"[GRAPH-QUERY] 符号 {q} 同名多定义，另一定义在: {_f}（边解析已跳过歧义名）")
     else:
         # 尝试按文件名匹配
         for rel in graph['nodes']:
@@ -1077,6 +1194,10 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
     edge_kind_map = {}  # (from,to) -> 该有向边的全部 kind 列表（平行边聚合）
     seen_pair = set()
     for e in graph['edges']:
+        # decision 边指向 `decision:` 伪节点：禁入邻接（遍历会把不存在于 nodes 的
+        # 节点写进子图，边-节点不一致）；决策改由子图文件集直接筛 decisions
+        if e['kind'] == 'decision':
+            continue
         key = (e['from'], e['to'])
         if key not in seen_pair:
             seen_pair.add(key)
@@ -1088,13 +1209,12 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
         if e['kind'] not in edge_kind_map[key]:
             edge_kind_map[key].append(e['kind'])
 
-    MAX_NODES = max_nodes  # 节点预算硬上限（规划 §9 省 token：防枢纽模块 2 跳爆炸）
-    visited = set()    # 全局去重：该节点已纳入子图（不论是否在当前递归路径）
-    stack = set()      # 当前递归路径（仅用于真环判定的回边检测）
+    MAX_NODES = max_nodes  # 节点预算硬上限（省 token：防枢纽模块 2 跳爆炸）
+    visited = set()    # 已纳入子图的节点集合（decisions 合并按它筛）
     subgraph_nodes = {}
     subgraph_edges = []
     cycles = [0]
-    seen_cycle = set()  # 环边按 (from,to) 去重，仅保留一条（规划 §9「环只保留一条边」）
+    seen_cycle = set()  # 环边按 (from,to) 去重，仅保留一条（「环只保留一条边」）
     # 环检测：在「有向(down)图」独立 DFS 回边计数，与查询方向解耦，保证守恒②③①：
     # ② 回边须沿 authored 方向(down)闭合，禁止 both/up 反向命中祖先的伪回边（菱形 DAG 假阳性）；
     # ① 自环 A→A 在有向 DFS 中只计 1 次（旧 both 模式 up/down 邻接各含 A 会计 2）。
@@ -1137,20 +1257,27 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
         cyc_scope = set(graph['nodes'])
     else:
         cyc_scope = _reachable(entry, direction)
-    cyc_pairs = detect_cycles(cyc_scope, cyc_scope)
+    # 起点排序：set 迭代序随 PYTHONHASHSEED 变化，有向图回边数非 DFS 序不变量
+    # ⇒ 同一项目两次查询的 cycle 计数可不同（排序后确定性）
+    cyc_pairs = detect_cycles(sorted(cyc_scope), cyc_scope)
     cyc_set = set(cyc_pairs)
     cycles[0] = len(cyc_pairs)
 
-    def walk(node, d, came_from=None, came_dir=None):
-        if node in visited:
-            return
+    # BFS 按最小跳数扩展：旧 DFS+全局 visited 会把先经长路径到达的节点冻结，
+    # 更短路径的可达邻居不再展开 ⇒ depth=N 不是 N 跳闭包（环计数由 detect_cycles 独立产出）。
+    expanded_at = {}  # node -> 已扩展的最小深度（仅更短到达才再展开，防重复入队爆炸）
+    import collections as _collections
+    queue = _collections.deque([(entry, 0, None, None)])
+    while queue:
+        node, d, came_from, came_dir = queue.popleft()
+        if d >= expanded_at.get(node, depth + 1):
+            continue  # 非更短到达：不重复展开
+        expanded_at[node] = d
         visited.add(node)
-        stack.add(node)
         if node in graph['nodes']:
             subgraph_nodes[node] = graph['nodes'][node]
         if d >= depth or len(subgraph_nodes) >= MAX_NODES:
-            stack.discard(node)
-            return
+            continue
         dirs = []
         if direction in ('up', 'both'):
             dirs.append('up')
@@ -1158,18 +1285,17 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
             dirs.append('down')
         for dr in dirs:
             for nxt in adj[dr].get(node, []):
-                if len(subgraph_nodes) >= MAX_NODES:
-                    return
                 # both 模式"刚走过的同一条边的逆向遍历"是伪环（A→B 再 up 回 A）；
                 # 仅 nxt==came_from 且 dr!=came_dir 才跳过。真 2 节点互环两向相同(dr==came_dir)，不算伪环。
                 if nxt == came_from and dr != came_dir:
                     continue
-                # 仅「有向图 DFS 真回边」(node,nxt)∈cyc_set 且在当前路径上才算环；
-                # 菱形/重复边目标节点虽 visited 但非 stack 上的 down 回边→不计。
-                if nxt in stack and dr == 'down' and (node, nxt) in cyc_set:
-                    # 环边引用的祖先节点可能不在子图节点集，补入避免人类兜底 graph.md 引用缺失（B-2）
-                    if nxt in graph['nodes']:
+                # 仅「有向图 DFS 真回边」(node,nxt)∈cyc_set 才算环；菱形/重复边目标
+                # 虽 visited 但非 down 回边→不计。
+                if dr == 'down' and (node, nxt) in cyc_set:
+                    # 环边引用的祖先节点补入子图（受预算约束，防绕过 MAX_NODES 硬上限）
+                    if nxt in graph['nodes'] and len(subgraph_nodes) < MAX_NODES:
                         subgraph_nodes.setdefault(nxt, graph['nodes'][nxt])
+                        visited.add(nxt)
                     if (node, nxt) not in seen_cycle:
                         seen_cycle.add((node, nxt))
                         subgraph_edges.append({'from': node, 'to': nxt,
@@ -1180,10 +1306,10 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
                     (nxt, node)) or ['include']
                 for k in kinds:
                     subgraph_edges.append({'from': node, 'to': nxt, 'kind': k})
-                walk(nxt, d + 1, came_from=node, came_dir=dr)
-        stack.discard(node)
-
-    walk(entry, 0)
+                if nxt in graph['nodes'] and len(subgraph_nodes) < MAX_NODES:
+                    subgraph_nodes.setdefault(nxt, graph['nodes'][nxt])
+                    visited.add(nxt)
+                queue.append((nxt, d + 1, node, dr))
     if cycles[0]:
         print(f"[GRAPH-CYCLE] 检测到 {cycles[0]} 个环（已在子图中折叠）")
     # 决策记忆合并（方案A）：子图文件集（visited）关联的 @decision 锚点一并返回，
@@ -1193,7 +1319,9 @@ def query(graph, meta, symbols, root, q, direction='both', depth=2, all_cycles=F
         if _dv.get('file') in visited:
             subgraph_decisions.append(_dv)
     return {'nodes': subgraph_nodes, 'edges': subgraph_edges, 'cycle': cycles[0],
-            'decisions': subgraph_decisions}
+            'decisions': subgraph_decisions,
+            # 环边对集合（多入口合并取并集用；单入口时 len == cycle）
+            'cycle_pairs': [list(p) for p in sorted(cyc_set)]}
 
 
 def _graph_files_present(root):
@@ -1204,7 +1332,7 @@ def _graph_files_present(root):
 
 
 def need_rebuild(root):
-    """规划 §6 新鲜度：比对 mtime+内容哈希。
+    """新鲜度：比对 mtime+内容哈希。
 
     返回 (stale, changed_files)：
     - changed_files: set of changed file rels（增量提示），None 表示需全量重建
@@ -1268,7 +1396,8 @@ def main():
     ap.add_argument('--max-nodes', type=int, default=80,
                     help='查询子图节点预算硬上限（默认 80，防枢纽模块爆炸）')
     ap.add_argument('--selftest', action='store_true',
-                    help='运行内置 E2E 自检（删文件无悬挂边 + 改文件过期判定），不改交付物')
+                    help='运行内置 E2E 自检（删文件无悬挂边 + 改文件过期判定），不改交付物；'
+                         '退出码 0=全过 / 1=断言失败 / 2=跳过(INCOMPLETE) / 3=-O 剥离断言')
     args = ap.parse_args()
     root = os.path.abspath(args.root)
     # 初始化运行时排除集（合并默认 + .graphignore + --exclude）
@@ -1277,245 +1406,283 @@ def main():
     if args.selftest:
         import tempfile as _tf
         import shutil as _shutil
+        if not __debug__:
+            # -O 会整体剥离 assert：自检退化为纯打印、恒真退出 0，禁通过
+            print('[SELFTEST][INCOMPLETE] python -O 运行（assert 已被剥离），自检不可信：拒绝通过')
+            sys.exit(3)
         # B-3：在副本运行，避免触碰用户原始交付物（旧版会 rename/改写原文件）
         work = _tf.mkdtemp(prefix='kg_selftest_')
-        _shutil.copytree(root, work, dirs_exist_ok=True,
-                         ignore=_shutil.ignore_patterns('.ai-memory', '.codebuddy', '.git'))
-        kg = os.path.join(work, '.ai-memory', 'knowledge-graph')
-        def load():
-            return (json.load(open(os.path.join(kg, 'graph.json'), encoding='utf-8')),
-                    json.load(open(os.path.join(kg, 'meta.json'), encoding='utf-8')),
-                    json.load(open(os.path.join(kg, 'symbols.json'), encoding='utf-8')))
-        build(work)
-        g, m, s = load()
-        # E2E-5: 注释伪符号回归（build_graph 注释缺陷防护，ERR-006）。
-        # 构造最小 PHP fixture：真实符号 + 注释/死代码中的伪符号，build 后断言
-        # symbols.json 不含伪符号、edges 不含指向伪符号的假 extends/calls 边。
-        # 须置于 victim 早返回（非 include 项目会早退）之前，确保任何项目均跑此断言。
-        fx_dir = os.path.join(work, '__kg_phantom_fixture__')
-        os.makedirs(fx_dir, exist_ok=True)
-        fx = os.path.join(fx_dir, 'phantom.php')
-        with open(fx, 'w', encoding='utf-8') as _f:
-            _f.write(
+        try:
+            if os.path.abspath(work).lower().startswith(os.path.abspath(root).lower() + os.sep):
+                print('[SELFTEST][INCOMPLETE] 临时目录落在项目内（TEMP/TMP 指向项目目录），'
+                      '为避免递归复制已跳过；请把 TEMP/TMP 指到项目外后重跑')
+                sys.exit(2)
+            _shutil.copytree(root, work, dirs_exist_ok=True,
+                             ignore=_shutil.ignore_patterns(
+                                 '.ai-memory', '.codebuddy', '.git',
+                                 # 依赖/产物大目录必须排除：只忽略 3 项时 Laravel/Node
+                                 # 的 vendor/node_modules 会被完整复制，selftest 超预算
+                                 '*vendor*', 'node_modules', 'dist', 'build',
+                                 'target', '__pycache__', '.cache', 'runtime'))
+            kg = os.path.join(work, '.ai-memory', 'knowledge-graph')
+            def load():
+                return (json.load(open(os.path.join(kg, 'graph.json'), encoding='utf-8')),
+                        json.load(open(os.path.join(kg, 'meta.json'), encoding='utf-8')),
+                        json.load(open(os.path.join(kg, 'symbols.json'), encoding='utf-8')))
+            build(work)
+            g, m, s = load()
+            # E2E-5: 注释伪符号回归（build_graph 注释缺陷防护，ERR-006）。
+            # 构造最小 PHP fixture：真实符号 + 注释/死代码中的伪符号，build 后断言
+            # symbols.json 不含伪符号、edges 不含指向伪符号的假 extends/calls 边。
+            # 须置于 victim 早返回（非 include 项目会早退）之前，确保任何项目均跑此断言。
+            fx_dir = os.path.join(work, '__kg_phantom_fixture__')
+            os.makedirs(fx_dir, exist_ok=True)
+            fx = os.path.join(fx_dir, 'phantom.php')
+            with open(fx, 'w', encoding='utf-8') as _f:
+                _f.write(
+                    "<?php\n"
+                    "// class KgTestPhantomCls extends RealClass\n"   # 行注释伪类
+                    "// KgTestPhantomHelper::go();\n"                 # 行注释伪静态调用
+                    "/* class KgTestPhantomDead {} */\n"              # 块注释伪类
+                    "class RealClass {}\n"                        # 真实类
+                    "function realFunc() {}\n"                    # 真实函数
+                    "$o = new RealClass();\n"                     # 真实实例化
+                    "RealClass::const();\n"                       # 真实静态调用
+                )
+            build(work)
+            g5, _, s5 = load()
+            phantom_names = ('KgTestPhantomCls', 'KgTestPhantomDead', 'KgTestPhantomHelper')
+            # 仅断言 fixture 文件自身的 symbols：build() 会扫描 build_graph.py 自身，
+            # 其源码内嵌的 fixture 字符串字面量里 `class Xxx` 会被 RE_CLASS 误抽，
+            # 故须按文件归属过滤，避免自扫描导致的假阳性（非代码缺陷）。
+            fx_rel = '__kg_phantom_fixture__/phantom.php'
+            fx_syms = [n for n, loc in s5.items()
+                       if isinstance(loc, dict) and loc.get('file') == fx_rel]
+            phantom_syms = [n for n in phantom_names if n in fx_syms]
+            print('[E2E-5] 伪符号命中:', phantom_syms, '(期望 [])')
+            assert not phantom_syms, '[E2E-5] 注释伪符号未过滤: %s' % phantom_syms
+            # 真实符号须保留（避免 strip 误伤正常代码）。须断言 fixture 文件自身 fx_syms 而非全局 s5：
+            # build() 会扫描自身（.py），其内嵌 fixture 字符串里的 `class RealClass` 曾被 RE_CLASS 误抽进 s5 兜底，
+            # 用全局 s5 会使本断言"假通过"——即使 fixture 真实符号被误剥，s5 仍有同名符号。
+            assert 'RealClass' in fx_syms, '[E2E-5] fixture 真实符号 RealClass 被误剥（fx_syms 缺失）'
+            # edges 不得含指向伪符号的 symbol（extends/calls/autoload 均经 symbols 命中，伪符号不在表中则无假边）
+            phantom_edges = [e for e in g5['edges']
+                             if e.get('symbol') in phantom_names]
+            print('[E2E-5] 指向伪符号的假边:', len(phantom_edges), '(期望 0)')
+            assert not phantom_edges, '[E2E-5] 存在指向注释伪符号的假边'
+            print('[E2E-5] 通过：注释伪符号已过滤，真实符号保留')
+            # E2E-6: strip_php_comments 须保留换行（ERR-006 同族），否则真实符号行号上移、改动定位失真。
+            _s6_in = (
                 "<?php\n"
-                "// class KgTestPhantomCls extends RealClass\n"   # 行注释伪类
-                "// KgTestPhantomHelper::go();\n"                 # 行注释伪静态调用
-                "/* class KgTestPhantomDead {} */\n"              # 块注释伪类
-                "class RealClass {}\n"                        # 真实类
-                "function realFunc() {}\n"                    # 真实函数
-                "$o = new RealClass();\n"                     # 真实实例化
-                "RealClass::const();\n"                       # 真实静态调用
+                "class A {}\n"        # line 2
+                "/* multi\n"          # line 3
+                "   line comment\n"    # line 4
+                "*/\n"                # line 5
+                "class B {}\n"        # line 6（strip 后仍须在第 6 行）
             )
-        build(work)
-        g5, _, s5 = load()
-        phantom_names = ('KgTestPhantomCls', 'KgTestPhantomDead', 'KgTestPhantomHelper')
-        # 仅断言 fixture 文件自身的 symbols：build() 会扫描 build_graph.py 自身，
-        # 其源码内嵌的 fixture 字符串字面量里 `class Xxx` 会被 RE_CLASS 误抽，
-        # 故须按文件归属过滤，避免自扫描导致的假阳性（非代码缺陷）。
-        fx_rel = '__kg_phantom_fixture__/phantom.php'
-        fx_syms = [n for n, loc in s5.items()
-                   if isinstance(loc, dict) and loc.get('file') == fx_rel]
-        phantom_syms = [n for n in phantom_names if n in fx_syms]
-        print('[E2E-5] 伪符号命中:', phantom_syms, '(期望 [])')
-        assert not phantom_syms, '[E2E-5] 注释伪符号未过滤: %s' % phantom_syms
-        # 真实符号须保留（避免 strip 误伤正常代码）。须断言 fixture 文件自身 fx_syms 而非全局 s5：
-        # build() 会扫描自身（.py），其内嵌 fixture 字符串里的 `class RealClass` 曾被 RE_CLASS 误抽进 s5 兜底，
-        # 用全局 s5 会使本断言"假通过"——即使 fixture 真实符号被误剥，s5 仍有同名符号。
-        assert 'RealClass' in fx_syms, '[E2E-5] fixture 真实符号 RealClass 被误剥（fx_syms 缺失）'
-        # edges 不得含指向伪符号的 symbol（extends/calls/autoload 均经 symbols 命中，伪符号不在表中则无假边）
-        phantom_edges = [e for e in g5['edges']
-                         if e.get('symbol') in phantom_names]
-        print('[E2E-5] 指向伪符号的假边:', len(phantom_edges), '(期望 0)')
-        assert not phantom_edges, '[E2E-5] 存在指向注释伪符号的假边'
-        print('[E2E-5] 通过：注释伪符号已过滤，真实符号保留')
-        # E2E-6: strip_php_comments 须保留换行（ERR-006 同族），否则真实符号行号上移、改动定位失真。
-        _s6_in = (
-            "<?php\n"
-            "class A {}\n"        # line 2
-            "/* multi\n"          # line 3
-            "   line comment\n"    # line 4
-            "*/\n"                # line 5
-            "class B {}\n"        # line 6（strip 后仍须在第 6 行）
-        )
-        _s6_out = strip_php_comments(_s6_in)
-        _s6_nl_in = _s6_in.count('\n')
-        _s6_nl_out = _s6_out.count('\n')
-        print('[E2E-6] 换行数 输入/输出:', _s6_nl_in, '/', _s6_nl_out, '(期望相等)')
-        assert _s6_nl_out == _s6_nl_in, \
-            '[E2E-6] 块注释删除内部换行致行号位移：去 %d 行' % (_s6_nl_in - _s6_nl_out)
-        assert 'class B' in _s6_out, '[E2E-6] 真实符号 B 被块注释误吞'
-        print('[E2E-6] 通过：块注释内部换行已保留，行号不位移')
-        # E2E-7: 符号抽取语言隔离（issue-2）。非 PHP 文件不得被 PHP 正则误抽；PHP 文件仍须正常抽取。
-        _py_f = os.path.join(work, '__kg_lang_iso__.py')
-        with open(_py_f, 'w', encoding='utf-8') as _f:
-            _f.write("class FakeCls:\n    x = new RealCls()\n")
-        _js_f = os.path.join(work, '__kg_lang_iso__.js')
-        with open(_js_f, 'w', encoding='utf-8') as _f:
-            _f.write("class KgTestPhantomCls { go() { this.helper() } }\n")
-        _php_f = os.path.join(work, '__kg_lang_iso__.php')
-        with open(_php_f, 'w', encoding='utf-8') as _f:
-            _f.write("<?php\nclass RealPhpCls {}\n")
-        _ex_py = extract_file(_py_f, work)
-        _ex_js = extract_file(_js_f, work)
-        _ex_php = extract_file(_php_f, work)
-        _py_classes = [c['name'] for c in _ex_py['classes']]
-        _js_classes = [c['name'] for c in _ex_js['classes']]
-        print('[E2E-7] .py 误抽 class:', _py_classes, '(期望 [])')
-        print('[E2E-7] .js 误抽 class:', _js_classes, '(期望 [])')
-        assert not _py_classes, '[E2E-7] .py 被误抽 PHP 符号: %s' % _py_classes
-        assert not _js_classes, '[E2E-7] .js 被误抽 PHP 符号: %s' % _js_classes
-        # PHP 抽取未被连带禁用（回归：非 PHP 门禁不能误伤 PHP）
-        _php_classes = [c['name'] for c in _ex_php['classes']]
-        assert 'RealPhpCls' in _php_classes, \
-            '[E2E-7] PHP 真实类未被抽取（门禁误伤）: %s' % _php_classes
-        print('[E2E-7] 通过：非 PHP 零误抽，PHP 抽取保留')
-        # E2E-8: 环检测三守恒回归（历史犯错最多，karpathy 守恒 + ERR-004）：
-        # ① 计数不重不漏 ② 遍历方向与边有向性一致 ③ 平行边不翻倍。
-        # 直接构造图 dict 调 query()（免建文件），覆盖 7 例（菱形DAG/3环/互环2/自环/平行边/3环(up)/上游环(up)）。
-        def _mk_g(nodes, edges):
-            return {'nodes': {n: {} for n in nodes},
-                    'edges': [{'from': a, 'to': b, 'kind': 'include'} for a, b in edges]}
-        _cyc_cases = [
-            # (name, nodes, edges, direction, expect_cycle)  — 期望见 karpathy 守恒
-            ('菱形DAG(both)', ['A', 'B', 'C', 'D'],
-             [('A', 'B'), ('A', 'C'), ('B', 'D'), ('C', 'D')], 'both', 0),   # 守恒②：反向遍历命中祖先不得算环
-            ('真实3环(both)', ['A', 'B', 'C'],
-             [('A', 'B'), ('B', 'C'), ('C', 'A')], 'both', 1),                # 守恒①②
-            ('互环2(both)', ['A', 'B'],
-             [('A', 'B'), ('B', 'A')], 'both', 1),                            # 守恒①②
-            ('自环(both)', ['A'], [('A', 'A')], 'both', 1),                   # 守恒①：旧实现计 2，须 1
-            ('平行边(both)', ['A', 'B'],
-             [('A', 'B'), ('A', 'B')], 'both', 0),                            # 守恒③：平行边不翻倍
-            ('真实3环(up)', ['A', 'B', 'C'],
-             [('A', 'B'), ('B', 'C'), ('C', 'A')], 'up', 1),                  # 守恒②：up 模式仍须检出真环
-            ('上游环(up)', ['X', 'Y', 'Z'],
-             [('Y', 'X'), ('Y', 'Z'), ('Z', 'Y')], 'up', 1),                  # 守恒②：entry 纯上游 Y↔Z 环须检出（entry 不在环上）
-        ]
-        for _cn, _nd, _ed, _dir, _exp in _cyc_cases:
-            _gr = _mk_g(_nd, _ed)
-            _r = query(_gr, {}, {}, work, _nd[0], direction=_dir, depth=5)
-            print('[E2E-8] %s 环数: %s (期望 %s)' % (_cn, _r['cycle'], _exp))
-            assert _r['cycle'] == _exp, \
-                '[E2E-8] %s 环数=%s 期望 %s（守恒违反）' % (_cn, _r['cycle'], _exp)
-        print('[E2E-8] 通过：环检测三守恒（不重不漏/方向一致/平行边不翻倍）均满足')
-        # E2E-9: 全局环检测开关（改进项1）。图 A↔B 成环、A→X（X 下游汇点）；
-        # entry=X --direction down 默认只遍历闭包 {X} → 0 环；--all-cycles 全图 DFS → 命中 A↔B → 1 环。
-        _g9 = _mk_g(['A', 'B', 'X'], [('A', 'B'), ('B', 'A'), ('A', 'X')])
-        _r9_def = query(_g9, {}, {}, work, 'X', direction='down', depth=5, all_cycles=False)
-        print('[E2E-9] 默认(down,entry=X) 环数: %s (期望 0)' % _r9_def['cycle'])
-        assert _r9_def['cycle'] == 0, '[E2E-9] 默认模式误报闭包外环: %s' % _r9_def['cycle']
-        _r9_all = query(_g9, {}, {}, work, 'X', direction='down', depth=5, all_cycles=True)
-        print('[E2E-9] 全局(--all-cycles,down,entry=X) 环数: %s (期望 1)' % _r9_all['cycle'])
-        assert _r9_all['cycle'] == 1, '[E2E-9] 全局模式漏报全图环: %s' % _r9_all['cycle']
-        print('[E2E-9] 通过：全局环检测开关生效且不破坏默认闭包行为')
-        # E2E-10: Java 上游链（extends/implements 边）——改父类/接口能反查到子类/实现类。
-        # 三段断言：① 类型与继承引用抽取 ② 真实建图产出 extends 边 ③ query up 语义反查。
-        _jdir = os.path.join(work, '__kg_java_fixture__')
-        os.makedirs(_jdir, exist_ok=True)
-        _jfx = (
-            ('Base.java', "package p;\npublic class Base {}\n"),
-            ('Foo.java', "package p;\npublic interface Foo {}\n"),
-            ('A.java', "package p;\npublic class A extends Base implements Foo {}\n"),
-        )
-        for _n, _src in _jfx:
-            with open(os.path.join(_jdir, _n), 'w', encoding='utf-8') as _f:
-                _f.write(_src)
-        _ex_a = extract_file(os.path.join(_jdir, 'A.java'), work)
-        _ex_base = extract_file(os.path.join(_jdir, 'Base.java'), work)
-        print('[E2E-10] A.java 类型抽取:', _ex_a['java_types'], '(期望 [A])')
-        print('[E2E-10] A.java 继承引用:', _ex_a['java_refs'], '(期望含 Base/Foo)')
-        assert _ex_a['java_types'] == ['A'], '[E2E-10] Java 类型未抽取: %s' % _ex_a['java_types']
-        assert 'Base' in _ex_a['java_refs'] and 'Foo' in _ex_a['java_refs'], \
-            '[E2E-10] extends/implements 未抽取: %s' % _ex_a['java_refs']
-        assert _ex_base['java_types'] == ['Base'], '[E2E-10] Base 类型未抽取'
-        _g10, _m10, _s10 = build(work)
-        _e10 = [e for e in _g10['edges']
-                if e.get('kind') == 'extends' and e['from'].endswith('__kg_java_fixture__/A.java')]
-        print('[E2E-10] 建图产出的 Java extends 边:', _e10, '(期望 2 条)')
-        assert len(_e10) == 2, '[E2E-10] Java 继承边未进图: %s' % _e10
-        _g10q = {'nodes': {'x/A.java': {}, 'x/Base.java': {}, 'x/Foo.java': {}},
-                 'edges': [{'from': 'x/A.java', 'to': 'x/Base.java', 'kind': 'extends'},
-                           {'from': 'x/A.java', 'to': 'x/Foo.java', 'kind': 'extends'}]}
-        _r10 = query(_g10q, {}, {}, work, 'x/Base.java', direction='up', depth=2)
-        print('[E2E-10] 查 Base 上游:', sorted(_r10['nodes'].keys()), '(期望含 x/A.java)')
-        assert 'x/A.java' in _r10['nodes'], '[E2E-10] 改父类反查不到子类（上游链断裂）'
-        print('[E2E-10] 通过：Java extends/implements 抽取、建边与上游反查均正常')
-        # E2E-11: @decision 注释抽取（决策记忆完善方案A）。构造含 @decision 的 PHP fixture，
-        # build 后断言 graph['decisions'] 含该决策、edges 含 decision 边、query(fixture) 返回 decisions 含该条。
-        # 注意：fixture 字符串用拼接避免 build_graph.py 源码直接含连续 "@decision" 子串（否则自扫描误抽噪声）。
-        _dec_marker = "@" + "decision"
-        _dfx_dir = os.path.join(work, '__kg_decision_fixture__')
-        os.makedirs(_dfx_dir, exist_ok=True)
-        _dfx = os.path.join(_dfx_dir, 'decision.php')
-        with open(_dfx, 'w', encoding='utf-8') as _f:
-            _f.write("<?php\n" + "// " + _dec_marker +
-                      " DEC-T1 为何选A：兼容性约束放弃B\n" + "class R1 {}\n")
-        build(work)
-        _g11, _, _ = load()
-        _dfx_rel = '__kg_decision_fixture__/decision.php'
-        _d11 = _g11.get('decisions', {})
-        _d11_hits = [k for k, v in _d11.items()
-                     if v.get('file') == _dfx_rel and v.get('id') == 'DEC-T1']
-        print('[E2E-11] 抽取命中决策:', _d11_hits, '(期望非空)')
-        assert _d11_hits, "[E2E-11] @decision 未抽取进 graph['decisions']"
-        _d11_edges = [e for e in _g11['edges']
-                      if e.get('kind') == 'decision' and e['from'] == _dfx_rel]
-        print('[E2E-11] decision 边:', len(_d11_edges), '(期望 1)')
-        assert len(_d11_edges) == 1, '[E2E-11] decision 边未进图: %s' % _d11_edges
-        _r11 = query(_g11, {}, {}, work, _dfx_rel, direction='both', depth=2)
-        print('[E2E-11] query 返回 decisions:', _r11.get('decisions'), '(期望含 DEC-T1)')
-        assert any(d.get('id') == 'DEC-T1' for d in _r11.get('decisions', [])), \
-            '[E2E-11] query 未合并返回决策'
-        print('[E2E-11] 通过：@decision 抽取 + 决策边 + query 合并均正常')
-        # E2E-12: 决策随代码跨会话保留（不依赖 agent 写）。删图谱产物后重建，决策仍在。
-        _kg_path = os.path.join(work, '.ai-memory', 'knowledge-graph')
-        assert os.path.isdir(_kg_path), '[E2E-12] 图谱目录缺失'
-        _shutil.rmtree(_kg_path)
-        build(work)
-        _g12, _, _ = load()
-        _d12 = _g12.get('decisions', {})
-        _d12_hits = [k for k, v in _d12.items()
-                     if v.get('file') == _dfx_rel and v.get('id') == 'DEC-T1']
-        print('[E2E-12] 重建后决策命中:', _d12_hits, '(期望非空==跨会话保留)')
-        assert _d12_hits, '[E2E-12] 重建后决策丢失（未随代码保留）'
-        print('[E2E-12] 通过：决策随代码跨会话自动保留')
-        # E2E-3: 选一个被依赖的真实源文件，删之，重建后其依赖边应不残留（悬空已剔除）
-        victim = None
-        for e in g['edges']:
-            if e['kind'] == 'include' and os.path.exists(os.path.join(work, e['to'])):
-                victim = e['to']
-                break
-        if not victim:
-            # 非 PHP/JS include 项目（纯 import/use、空图谱等）无可用 victim，
-            # 优雅跳过并清理临时副本，避免 AssertionError 崩溃 + 残留目录。
-            _shutil.rmtree(work)
-            print('[SELFTEST] 跳过 E2E-3/4：当前目录图谱无 include 边（非 PHP/JS include 项目），无法构造 victim（副本已清理）')
-            return
-        dependents = [e['from'] for e in g['edges'] if e['to'] == victim]
-        print('[E2E-3] 依赖', victim, '的文件数:', len(dependents))
-        bak = os.path.join(work, victim) + '.baktest'
-        os.rename(os.path.join(work, victim), bak)
-        build(work)
-        g2, _, _ = load()
-        hanging = [e for e in g2['edges'] if e['to'] == victim]
-        print('[E2E-3] 删除后悬挂边:', len(hanging), '(期望 0)')
-        os.rename(bak, os.path.join(work, victim))
-        # E2E-4: 改一个真实文件，need_rebuild 应报 stale
-        orig = open(os.path.join(work, victim), encoding='utf-8', errors='ignore').read()
-        open(os.path.join(work, victim), 'a', encoding='utf-8').write('\n// e2e touch\n')
-        stale, changed_info = need_rebuild(work)
-        cnt = len(changed_info) if changed_info else '全量'
-        print('[E2E-4] 编辑后过期:', stale, '变更文件数:', cnt, '(期望 True/>0)')
-        open(os.path.join(work, victim), 'w', encoding='utf-8').write(orig)
-        _shutil.rmtree(work)
-        print('[SELFTEST] 完成（副本已清理，原交付物未改动）')
-        return
+            _s6_out = strip_php_comments(_s6_in)
+            _s6_nl_in = _s6_in.count('\n')
+            _s6_nl_out = _s6_out.count('\n')
+            print('[E2E-6] 换行数 输入/输出:', _s6_nl_in, '/', _s6_nl_out, '(期望相等)')
+            assert _s6_nl_out == _s6_nl_in, \
+                '[E2E-6] 块注释删除内部换行致行号位移：去 %d 行' % (_s6_nl_in - _s6_nl_out)
+            assert 'class B' in _s6_out, '[E2E-6] 真实符号 B 被块注释误吞'
+            print('[E2E-6] 通过：块注释内部换行已保留，行号不位移')
+            # E2E-7: 符号抽取语言隔离（issue-2）。非 PHP 文件不得被 PHP 正则误抽；PHP 文件仍须正常抽取。
+            _py_f = os.path.join(work, '__kg_lang_iso__.py')
+            with open(_py_f, 'w', encoding='utf-8') as _f:
+                _f.write("class FakeCls:\n    x = new RealCls()\n")
+            _js_f = os.path.join(work, '__kg_lang_iso__.js')
+            with open(_js_f, 'w', encoding='utf-8') as _f:
+                _f.write("class KgTestPhantomCls { go() { this.helper() } }\n")
+            _php_f = os.path.join(work, '__kg_lang_iso__.php')
+            with open(_php_f, 'w', encoding='utf-8') as _f:
+                _f.write("<?php\nclass RealPhpCls {}\n")
+            _ex_py = extract_file(_py_f, work)
+            _ex_js = extract_file(_js_f, work)
+            _ex_php = extract_file(_php_f, work)
+            _py_classes = [c['name'] for c in _ex_py['classes']]
+            _js_classes = [c['name'] for c in _ex_js['classes']]
+            print('[E2E-7] .py 误抽 class:', _py_classes, '(期望 [])')
+            print('[E2E-7] .js 误抽 class:', _js_classes, '(期望 [])')
+            assert not _py_classes, '[E2E-7] .py 被误抽 PHP 符号: %s' % _py_classes
+            assert not _js_classes, '[E2E-7] .js 被误抽 PHP 符号: %s' % _js_classes
+            # PHP 抽取未被连带禁用（回归：非 PHP 门禁不能误伤 PHP）
+            _php_classes = [c['name'] for c in _ex_php['classes']]
+            assert 'RealPhpCls' in _php_classes, \
+                '[E2E-7] PHP 真实类未被抽取（门禁误伤）: %s' % _php_classes
+            print('[E2E-7] 通过：非 PHP 零误抽，PHP 抽取保留')
+            # E2E-8: 环检测三守恒回归（历史犯错最多，karpathy 守恒 + ERR-004）：
+            # ① 计数不重不漏 ② 遍历方向与边有向性一致 ③ 平行边不翻倍。
+            # 直接构造图 dict 调 query()（免建文件），覆盖 7 例（菱形DAG/3环/互环2/自环/平行边/3环(up)/上游环(up)）。
+            def _mk_g(nodes, edges):
+                return {'nodes': {n: {} for n in nodes},
+                        'edges': [{'from': a, 'to': b, 'kind': 'include'} for a, b in edges]}
+            _cyc_cases = [
+                # (name, nodes, edges, direction, expect_cycle)  — 期望见 karpathy 守恒
+                ('菱形DAG(both)', ['A', 'B', 'C', 'D'],
+                 [('A', 'B'), ('A', 'C'), ('B', 'D'), ('C', 'D')], 'both', 0),   # 守恒②：反向遍历命中祖先不得算环
+                ('真实3环(both)', ['A', 'B', 'C'],
+                 [('A', 'B'), ('B', 'C'), ('C', 'A')], 'both', 1),                # 守恒①②
+                ('互环2(both)', ['A', 'B'],
+                 [('A', 'B'), ('B', 'A')], 'both', 1),                            # 守恒①②
+                ('自环(both)', ['A'], [('A', 'A')], 'both', 1),                   # 守恒①：旧实现计 2，须 1
+                ('平行边(both)', ['A', 'B'],
+                 [('A', 'B'), ('A', 'B')], 'both', 0),                            # 守恒③：平行边不翻倍
+                ('真实3环(up)', ['A', 'B', 'C'],
+                 [('A', 'B'), ('B', 'C'), ('C', 'A')], 'up', 1),                  # 守恒②：up 模式仍须检出真环
+                ('上游环(up)', ['X', 'Y', 'Z'],
+                 [('Y', 'X'), ('Y', 'Z'), ('Z', 'Y')], 'up', 1),                  # 守恒②：entry 纯上游 Y↔Z 环须检出（entry 不在环上）
+            ]
+            for _cn, _nd, _ed, _dir, _exp in _cyc_cases:
+                _gr = _mk_g(_nd, _ed)
+                _r = query(_gr, {}, {}, work, _nd[0], direction=_dir, depth=5)
+                print('[E2E-8] %s 环数: %s (期望 %s)' % (_cn, _r['cycle'], _exp))
+                assert _r['cycle'] == _exp, \
+                    '[E2E-8] %s 环数=%s 期望 %s（守恒违反）' % (_cn, _r['cycle'], _exp)
+            print('[E2E-8] 通过：环检测三守恒（不重不漏/方向一致/平行边不翻倍）均满足')
+            # E2E-9: 全局环检测开关（改进项1）。图 A↔B 成环、A→X（X 下游汇点）；
+            # entry=X --direction down 默认只遍历闭包 {X} → 0 环；--all-cycles 全图 DFS → 命中 A↔B → 1 环。
+            _g9 = _mk_g(['A', 'B', 'X'], [('A', 'B'), ('B', 'A'), ('A', 'X')])
+            _r9_def = query(_g9, {}, {}, work, 'X', direction='down', depth=5, all_cycles=False)
+            print('[E2E-9] 默认(down,entry=X) 环数: %s (期望 0)' % _r9_def['cycle'])
+            assert _r9_def['cycle'] == 0, '[E2E-9] 默认模式误报闭包外环: %s' % _r9_def['cycle']
+            _r9_all = query(_g9, {}, {}, work, 'X', direction='down', depth=5, all_cycles=True)
+            print('[E2E-9] 全局(--all-cycles,down,entry=X) 环数: %s (期望 1)' % _r9_all['cycle'])
+            assert _r9_all['cycle'] == 1, '[E2E-9] 全局模式漏报全图环: %s' % _r9_all['cycle']
+            print('[E2E-9] 通过：全局环检测开关生效且不破坏默认闭包行为')
+            # E2E-10: Java 上游链（extends/implements 边）——改父类/接口能反查到子类/实现类。
+            # 三段断言：① 类型与继承引用抽取 ② 真实建图产出 extends 边 ③ query up 语义反查。
+            _jdir = os.path.join(work, '__kg_java_fixture__')
+            os.makedirs(_jdir, exist_ok=True)
+            _jfx = (
+                ('Base.java', "package p;\npublic class Base {}\n"),
+                ('Foo.java', "package p;\npublic interface Foo {}\n"),
+                ('A.java', "package p;\npublic class A extends Base implements Foo {}\n"),
+            )
+            for _n, _src in _jfx:
+                with open(os.path.join(_jdir, _n), 'w', encoding='utf-8') as _f:
+                    _f.write(_src)
+            _ex_a = extract_file(os.path.join(_jdir, 'A.java'), work)
+            _ex_base = extract_file(os.path.join(_jdir, 'Base.java'), work)
+            print('[E2E-10] A.java 类型抽取:', _ex_a['java_types'], '(期望 [A])')
+            print('[E2E-10] A.java 继承引用:', _ex_a['java_refs'], '(期望含 Base/Foo)')
+            assert _ex_a['java_types'] == ['A'], '[E2E-10] Java 类型未抽取: %s' % _ex_a['java_types']
+            assert 'Base' in _ex_a['java_refs'] and 'Foo' in _ex_a['java_refs'], \
+                '[E2E-10] extends/implements 未抽取: %s' % _ex_a['java_refs']
+            assert _ex_base['java_types'] == ['Base'], '[E2E-10] Base 类型未抽取'
+            _g10, _m10, _s10 = build(work)
+            _e10 = [e for e in _g10['edges']
+                    if e.get('kind') == 'extends' and e['from'].endswith('__kg_java_fixture__/A.java')]
+            print('[E2E-10] 建图产出的 Java extends 边:', _e10, '(期望 2 条)')
+            assert len(_e10) == 2, '[E2E-10] Java 继承边未进图: %s' % _e10
+            _g10q = {'nodes': {'x/A.java': {}, 'x/Base.java': {}, 'x/Foo.java': {}},
+                     'edges': [{'from': 'x/A.java', 'to': 'x/Base.java', 'kind': 'extends'},
+                               {'from': 'x/A.java', 'to': 'x/Foo.java', 'kind': 'extends'}]}
+            _r10 = query(_g10q, {}, {}, work, 'x/Base.java', direction='up', depth=2)
+            print('[E2E-10] 查 Base 上游:', sorted(_r10['nodes'].keys()), '(期望含 x/A.java)')
+            assert 'x/A.java' in _r10['nodes'], '[E2E-10] 改父类反查不到子类（上游链断裂）'
+            print('[E2E-10] 通过：Java extends/implements 抽取、建边与上游反查均正常')
+            # E2E-11: @decision 注释抽取（决策记忆完善方案A）。构造含 @decision 的 PHP fixture，
+            # build 后断言 graph['decisions'] 含该决策、edges 含 decision 边、query(fixture) 返回 decisions 含该条。
+            # 注意：fixture 字符串用拼接避免 build_graph.py 源码直接含连续 "@decision" 子串（否则自扫描误抽噪声）。
+            _dec_marker = "@" + "decision"
+            _dfx_dir = os.path.join(work, '__kg_decision_fixture__')
+            os.makedirs(_dfx_dir, exist_ok=True)
+            _dfx = os.path.join(_dfx_dir, 'decision.php')
+            with open(_dfx, 'w', encoding='utf-8') as _f:
+                _f.write("<?php\n" + "// " + _dec_marker +
+                          " DEC-T1 为何选A：兼容性约束放弃B\n" + "class R1 {}\n")
+            build(work)
+            _g11, _, _ = load()
+            _dfx_rel = '__kg_decision_fixture__/decision.php'
+            _d11 = _g11.get('decisions', {})
+            _d11_hits = [k for k, v in _d11.items()
+                         if v.get('file') == _dfx_rel and v.get('id') == 'DEC-T1']
+            print('[E2E-11] 抽取命中决策:', _d11_hits, '(期望非空)')
+            assert _d11_hits, "[E2E-11] @decision 未抽取进 graph['decisions']"
+            _d11_edges = [e for e in _g11['edges']
+                          if e.get('kind') == 'decision' and e['from'] == _dfx_rel]
+            print('[E2E-11] decision 边:', len(_d11_edges), '(期望 1)')
+            assert len(_d11_edges) == 1, '[E2E-11] decision 边未进图: %s' % _d11_edges
+            _r11 = query(_g11, {}, {}, work, _dfx_rel, direction='both', depth=2)
+            print('[E2E-11] query 返回 decisions:', _r11.get('decisions'), '(期望含 DEC-T1)')
+            assert any(d.get('id') == 'DEC-T1' for d in _r11.get('decisions', [])), \
+                '[E2E-11] query 未合并返回决策'
+            print('[E2E-11] 通过：@decision 抽取 + 决策边 + query 合并均正常')
+            # E2E-12: 决策随代码跨会话保留（不依赖 agent 写）。删图谱产物后重建，决策仍在。
+            _kg_path = os.path.join(work, '.ai-memory', 'knowledge-graph')
+            assert os.path.isdir(_kg_path), '[E2E-12] 图谱目录缺失'
+            _ok12 = False
+            for _i12 in range(3):
+                try:
+                    _shutil.rmtree(_kg_path)
+                    _ok12 = True
+                    break
+                except OSError:
+                    time.sleep(0.3)
+            if not _ok12:
+                print('[E2E-12][INCOMPLETE] 图谱产物被占用无法删除，跳过重建保留性验证（原交付物未改动）')
+                sys.exit(2)
+            build(work)
+            _g12, _, _ = load()
+            _d12 = _g12.get('decisions', {})
+            _d12_hits = [k for k, v in _d12.items()
+                         if v.get('file') == _dfx_rel and v.get('id') == 'DEC-T1']
+            print('[E2E-12] 重建后决策命中:', _d12_hits, '(期望非空==跨会话保留)')
+            assert _d12_hits, '[E2E-12] 重建后决策丢失（未随代码保留）'
+            print('[E2E-12] 通过：决策随代码跨会话自动保留')
+            # E2E-3: 选一个被依赖的真实源文件，删之，重建后其依赖边应不残留（悬空已剔除）
+            victim = None
+            for e in g['edges']:
+                if e['kind'] == 'include' and os.path.exists(os.path.join(work, e['to'])):
+                    victim = e['to']
+                    break
+            if not victim:
+                # 非 PHP/JS include 项目（纯 import/use、空图谱等）无可用 victim：
+                # 记 INCOMPLETE 并以退出码 2 结束（禁 return 假通过）。
+                print('[SELFTEST][INCOMPLETE] 跳过 E2E-3/4：当前目录图谱无 include 边'
+                      '（非 PHP/JS include 项目），无法构造 victim')
+                sys.exit(2)
+            dependents = [e['from'] for e in g['edges'] if e['to'] == victim]
+            print('[E2E-3] 依赖', victim, '的文件数:', len(dependents))
+            bak = os.path.join(work, victim) + '.baktest'
+            os.rename(os.path.join(work, victim), bak)
+            build(work)
+            g2, _, _ = load()
+            hanging = [e for e in g2['edges'] if e['to'] == victim]
+            print('[E2E-3] 删除后悬挂边:', len(hanging), '(期望 0)')
+            assert not hanging, '[E2E-3] 删除后残留悬挂边: %s' % hanging
+            os.rename(bak, os.path.join(work, victim))
+            # E2E-4: 改一个真实文件，need_rebuild 应报 stale
+            orig = open(os.path.join(work, victim), encoding='utf-8', errors='ignore').read()
+            open(os.path.join(work, victim), 'a', encoding='utf-8').write('\n// e2e touch\n')
+            stale, changed_info = need_rebuild(work)
+            cnt = len(changed_info) if changed_info else '全量'
+            print('[E2E-4] 编辑后过期:', stale, '变更文件数:', cnt, '(期望 True/>0)')
+            assert stale and changed_info, \
+                '[E2E-4] 编辑后 need_rebuild 未报过期（stale=%s changed=%s）' % (stale, changed_info)
+            open(os.path.join(work, victim), 'w', encoding='utf-8').write(orig)
+            print('[SELFTEST] 完成（原交付物未改动；副本由 finally 清理）')
+            sys.exit(0)
+        finally:
+            # Windows 句柄释放竞态：单次 rmtree(ignore_errors=True) 可能静默漏文件，
+            # 重试 3 次兜底（禁静默残留全项目副本占盘）
+            for _try in range(3):
+                _shutil.rmtree(work, ignore_errors=True)
+                if not os.path.isdir(work):
+                    break
+                time.sleep(0.3)
+        sys.exit(0)
     kg_dir = os.path.join(root, '.ai-memory', 'knowledge-graph')
 
-    # 冷启动 / 新鲜度（规划 §6）
+    # 冷启动 / 新鲜度（新鲜度）
     if args.rebuild:
         build(root)
-        return
+        # `--rebuild --query x` 旧行为只重建、静默丢弃查询 ⇒ 调用方误以为已拿到结果；
+        # 未带 --query 才在此结束，带了则继续走查询分支
+        if not args.query:
+            return
     if args.query:
         if args.no_rebuild and _graph_files_present(root):
             print('[GRAPH-USED-CACHE] 跳过新鲜度检测，复用已缓存图谱')
@@ -1539,9 +1706,12 @@ def main():
             meta = json.load(f)
         with open(os.path.join(kg_dir, 'symbols.json'), encoding='utf-8') as f:
             symbols = json.load(f)
-        # P1：支持多入口（逗号分隔），合并子图——覆盖 SKILL.md Step2 P1「--query <改动文件1,改动文件2,…>」
-        # 查依赖闭包的使用方式；单入口时退化为原行为。
-        merged = {'nodes': {}, 'edges': [], 'cycle': 0}
+        # P1：多入口（逗号分隔）合并子图。decisions 按 (file,id) 去重并入（旧实现整体丢弃）；
+        # edges 按 (from,to,kind) 去重；cycle 取环边对并集（禁跨入口求和重复累加）。
+        merged = {'nodes': {}, 'edges': [], 'cycle': 0, 'decisions': []}
+        seen_edges = set()
+        seen_decisions = set()
+        cycle_pairs = set()
         for q in args.query.split(','):
             q = q.strip()
             if not q:
@@ -1549,8 +1719,22 @@ def main():
             sub = query(graph, meta, symbols, root, q, args.direction, args.depth,
                         args.all_cycles, args.max_nodes)
             merged['nodes'].update(sub['nodes'])
-            merged['edges'].extend(sub['edges'])
-            merged['cycle'] += sub['cycle']
+            for e in sub['edges']:
+                k = (e['from'], e['to'], e['kind'])
+                if k in seen_edges:
+                    continue
+                seen_edges.add(k)
+                merged['edges'].append(e)
+            for d in sub.get('decisions', []):
+                dk = (d.get('file'), d.get('id'))
+                if dk in seen_decisions:
+                    continue
+                seen_decisions.add(dk)
+                merged['decisions'].append(d)
+            # 环数取各入口环边对的**并集**（禁跨入口求和：共享子图会重复累加）
+            for p in sub.get('cycle_pairs', []):
+                cycle_pairs.add((p[0], p[1]))
+        merged['cycle'] = len(cycle_pairs)
         print(json.dumps(merged, ensure_ascii=False))
         return
     # 默认：全量构建

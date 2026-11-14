@@ -13,16 +13,24 @@ hook 拿不到对话内容，故快照基于文件系统派生（压缩后最实
 """
 import sys
 import os
-import json
+import re
 import time
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 CUTOFF_HOURS = 4
 MAX_FILES = 25
+MAX_SCAN_ENTRIES = 20000  # PreCompact 平台 timeout=20s，大项目须有上限防超时静默失效
 EXCLUDE = {"backup", "vendor", "node_modules", "uploads",
            ".git", ".codebuddy", ".ai-memory", "ecachefiles",
            "__pycache__", "dist", "build", "cache", "tmp", "temp", "logs", "runtime"}
 # 排除备份/临时文件扩展名（避免 backup_on_write 的 .bak / .bak.N 污染快照）
 EXCLUDE_EXT = {".bak", ".tmp", ".log", ".cache", ".pyc", ".swp", ".swo"}
+# splitext("x.php.bak.1")[1] == ".1" 不在 EXCLUDE_EXT ⇒ 轮转备份 .bak.1~.bak.9 全部漏网；
+# 备份版本混入「近 4 小时改动」会误导重定位，故对文件名后缀做整体判定
+_BAK_ROT_RE = re.compile(r"\.bak(\.\d+)?$", re.IGNORECASE)
 
 
 def _find_git_root(start):
@@ -57,10 +65,7 @@ def resolve_project_root(root):
 
 
 def main():
-    try:
-        sys.stdin.read()
-    except Exception:
-        pass
+    LC.read_stdin_payload()
 
     cwd = os.getcwd()
     proj_root = resolve_project_root(cwd)
@@ -72,13 +77,19 @@ def main():
     cutoff = time.time() - CUTOFF_HOURS * 3600
 
     recent = []
+    scanned = 0
+    truncated = False
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
                        if d.lower() not in EXCLUDE and not d.startswith(".")]
         for fn in filenames:
-            # 过滤备份/临时文件扩展名
+            scanned += 1
+            if scanned > MAX_SCAN_ENTRIES:
+                truncated = True
+                break
+            # 过滤备份/临时文件：扩展名集合 + .bak.N 轮转名整体判定
             ext = os.path.splitext(fn)[1].lower()
-            if ext in EXCLUDE_EXT:
+            if ext in EXCLUDE_EXT or _BAK_ROT_RE.search(fn):
                 continue
             fp = os.path.join(dirpath, fn)
             try:
@@ -87,6 +98,8 @@ def main():
                 continue
             if mtime >= cutoff:
                 recent.append((mtime, fp))
+        if truncated:
+            break
     recent.sort(reverse=True)
     recent = recent[:MAX_FILES]
 
@@ -96,6 +109,9 @@ def main():
     lines = ["# 压缩交接快照 (PreCompact 自动生成)", ""]
     lines.append("生成时间: " + time.strftime("%Y-%m-%d %H:%M:%S"))
     lines.append("工作区: " + root)
+    if truncated:
+        lines.append("扫描: 已达 %d 文件上限，近 %d 小时列表可能不完整"
+                     % (MAX_SCAN_ENTRIES, CUTOFF_HOURS))
     lines.append("")
 
     # 输出顺序：Plan 状态 → 最新记忆 → 改动文件列表（最重要的放前面，避免截断丢失）

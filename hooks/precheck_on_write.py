@@ -4,7 +4,7 @@
 
 背景：PostToolUse 的任何退出码，其 stdout 都不回传 Agent；只有 PreToolUse 的
 exit 2（deny）会把 stdout 作为拒绝理由回传给 Agent。故把「必须在写入前知道」
-的检查放在这里。检查项对齐 Rules §5（安全）/§6（PHP8 兼容）/§8（编码）/§10（质量与性能）。
+的检查放在这里。检查项对齐 安全红线 / PHP 8 兼容 / 编码规范 / 代码质量。
 
 检查范围：
   A. PHP 语法错误：仅当 content 以 `<?` 开头（完整文件）时写临时文件跑 php -l，
@@ -39,10 +39,19 @@ import shutil
 import subprocess
 import tempfile
 
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
+
 TARGET_EXT = ".php"
 ALLOW_MARK = "hook-allow"
-# 拼接构造：文件文本中不出现完整函数名
-DEBUG_PATTERNS = ("var_" + "dump(", "print_" + "r(", "var_" + "export(")
+# 拼接构造：文件文本中不出现完整函数名。PHP 函数名大小写不敏感且允许空白
+# （`Var_Dump (`/`PRINT_R (` 旧子串匹配全部漏报）——统一预编译 IGNORECASE 正则
+DEBUG_PATTERNS = (
+    re.compile(r"var_\s*dump\s*\(", re.IGNORECASE),
+    re.compile(r"print_\s*r\s*\(", re.IGNORECASE),
+    re.compile(r"var_\s*export\s*\(", re.IGNORECASE),
+)
 
 # --- C. 安全组合模式：「危险函数 + 用户输入源（超全局）」直接组合才命中 ---
 # 刻意不含 XSS（echo 型）、模板注入、SQL 拼接三类 —— 它们对既有代码误报面大，
@@ -89,16 +98,20 @@ SEC_PATTERNS = [
 
 
 def scan_security(text):
-    """逐行扫描「危险函数 + 用户输入源」组合（跳过注释行），返回命中描述列表。"""
+    """逐行扫描「危险函数 + 用户输入源」组合（跳过注释行），返回命中描述列表。
+
+    块注释剥离经 `LC.strip_block_comments` 单源：旧实现仅认行首注释符，
+    块注释内部的危险代码行（`/*\\nsystem(...);\\n*/`）会被误拦。
+    """
     out = []
-    for i, line in enumerate(text.splitlines(), start=1):
+    for i, line in LC.strip_block_comments(text):
         s = line.strip()
         if (s.startswith("//") or s.startswith("#") or s.startswith("*")
                 or s.startswith("/*")):
             continue
         for rid, rx, msg in SEC_PATTERNS:
             if rx.search(line):
-                out.append("安全风险 [%s] 行 %d：%s（Rules §5）" % (rid, i, msg))
+                out.append("安全风险 [%s] 行 %d：%s（安全红线）" % (rid, i, msg))
                 break  # 同行只报一次
     return out
 
@@ -153,7 +166,9 @@ def php_syntax_error(content):
         fd, tmp = tempfile.mkstemp(suffix=".php")
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
-        r = subprocess.run([php, "-l", tmp], capture_output=True, text=True, timeout=20)
+        # 子进程超时须低于平台 timeout（hooks.json 注册 15s），留解释器启动余量；
+        # 旧值 20s > 15s ⇒ 钩子被平台杀死，检查静默跳过
+        r = subprocess.run([php, "-l", tmp], capture_output=True, text=True, timeout=10)
         out = (r.stdout or "") + (r.stderr or "")
         if "Parse error" in out or "Errors parsing" in out:
             for ln in out.splitlines():
@@ -172,7 +187,7 @@ def php_syntax_error(content):
                 pass
 
 
-# --- C2. PHP8 兼容（规则取自 php8_compat.py，对齐 Rules §6） ---
+# --- C2. PHP8 兼容（规则取自 php8_compat.py，对齐 PHP 8 兼容） ---
 # `=` 后不加 \b：`<?= $x ?>` 的 `=` 后是空格或 `$`，无词边界，加 \b 会把短回显标签误判为短标签
 PHP8_SHORT_TAG = re.compile(r'<\?(?!php\b|xml\b|=)', re.IGNORECASE)
 PHP8_BARE_KEY = re.compile(r'\$\w+\[([A-Za-z_][A-Za-z0-9_]*)\]')
@@ -189,10 +204,10 @@ PHP8_DQ_NULL = re.compile(r'"[^"]*\{\$[^}]*?\?\?[^}]*?\}[^"]*"')
 PHP8_CLASS_EXISTS = re.compile(r'\bclass_exists\s*\(\s*[\'"][\\\\\w]+[\'"]\s*\)')
 PHP8_FETCH1 = re.compile(r'\bfetch1\s*\((?:[^()]|\([^()]*\))*\)\s*\?\?')
 
-# --- C3. SELECT *（对齐 Rules §10 性能禁则；规则取自 select_star.py） ---
+# --- C3. SELECT *（对齐 代码质量 性能禁则；规则取自 select_star.py） ---
 SELECT_STAR_RE = re.compile(r"select\s+\*", re.IGNORECASE)
 
-# --- C4. 硬编码凭证 / 日志含敏感变量（对齐 Rules §5/§19；规则取自 secret_scan.py，拼接构造防杀软） ---
+# --- C4. 硬编码凭证 / 日志含敏感变量（对齐 安全红线与脱敏；规则取自 secret_scan.py，拼接构造防杀软） ---
 CREDS_RE = re.compile(
     "(pass" + "word|pass" + "_word|pass" + "wd|pwd|api" + "_key|sec" + "ret|"
     "tok" + "en|access" + "_key|db" + "pass|db" + "_pass)"
@@ -213,35 +228,35 @@ def scan_text_rules(text):
                 or s.startswith("/*")):
             continue
         if PHP8_SHORT_TAG.search(line):
-            out.append("行 %d：短标签 <? 须改 <?php（Rules §6）" % i)
+            out.append("行 %d：短标签 <? 须改 <?php（PHP 8 兼容）" % i)
         for mk in PHP8_BARE_KEY.finditer(line):
             key = mk.group(1)
             if key.isupper() or key.lower() in ("true", "false", "null"):
                 continue
-            out.append("行 %d：裸数组键 $arr[%s] 须加引号（Rules §6）" % (i, key))
+            out.append("行 %d：裸数组键 $arr[%s] 须加引号（PHP 8 兼容）" % (i, key))
             break
         for rx, name in PHP8_BAD_FUNCS:
             if rx.search(line):
-                out.append("行 %d：已废弃函数 %s（Rules §6）" % (i, name))
+                out.append("行 %d：已废弃函数 %s（PHP 8 兼容）" % (i, name))
         if SELECT_STAR_RE.search(line):
-            out.append("行 %d：SELECT * 裸查询，须显式列名（Rules §10）" % i)
+            out.append("行 %d：SELECT * 裸查询，须显式列名（代码质量）" % i)
         if CREDS_RE.search(line):
-            out.append("行 %d：疑似硬编码明文凭证（Rules §5）" % i)
+            out.append("行 %d：疑似硬编码明文凭证（安全红线）" % i)
         elif LOG_FN_RE.search(line) and SENS_VAR_RE.search(line):
-            out.append("行 %d：日志/写入可能含敏感变量（Rules §5/§19）" % i)
+            out.append("行 %d：日志/写入可能含敏感变量（安全红线与脱敏）" % i)
     if PHP8_NULL_COALESCE.search(text):
-        out.append("?? 优先级陷阱（!$x??'' 或 $a??''.$b），须用 empty()/加括号（Rules §6）")
+        out.append("?? 优先级陷阱（!$x??'' 或 $a??''.$b），须用 empty()/加括号（PHP 8 兼容）")
     if PHP8_DQ_NULL.search(text):
-        out.append("双引号内 {$var??''} 存在解析歧义（Rules §6）")
+        out.append("双引号内 {$var??''} 存在解析歧义（PHP 8 兼容）")
     if PHP8_CLASS_EXISTS.search(text):
-        out.append("class_exists() 缺第二参数（Rules §6）")
+        out.append("class_exists() 缺第二参数（PHP 8 兼容）")
     if PHP8_FETCH1.search(text):
-        out.append("fetch1() 返回 false 时 ?? 不拦截，须用 ?: []（Rules §6）")
+        out.append("fetch1() 返回 false 时 ?? 不拦截，须用 ?: []（PHP 8 兼容）")
     return out
 
 
 # --- C6. SQL 注入（**只纳「超全局直接入 SQL 字符串」这一类**；框架惯用的
-#     字符串拼接 / 双引号插值不纳入——那是既有风格，阻断会卡死正常改动。对齐 Rules §5） ---
+#     字符串拼接 / 双引号插值不纳入——那是既有风格，阻断会卡死正常改动。对齐 安全红线） ---
 SQL_KEYWORDS = (
     r"(?:SELECT\s|INSERT\s+INTO|UPDATE\s|DELETE\s+FROM|DROP\s+TABLE|"
     r"ALTER\s+TABLE|CREATE\s+TABLE|UNION\s+SELECT|TRUNCATE\s+TABLE|"
@@ -264,17 +279,17 @@ DEDESQL_QUERY = re.compile(
     r"dsql->(?:ExecuteNoneQuery|Execute|GetOne)\s*\(\s*"
     r"[\"'][^\"']*\$_(?:GET|POST|REQUEST)\b", re.IGNORECASE)
 
-# --- C9. `/e` 修饰符代码执行（PHP<7；正则已收紧，防普通 e 字母误报。对齐 Rules §6） ---
+# --- C9. `/e` 修饰符代码执行（PHP<7；正则已收紧，防普通 e 字母误报。对齐 PHP 8 兼容） ---
 PREG_E_EXEC = re.compile(
     r"preg_replace\s*\(\s*['\"]([/#~|%!@;,^]).*?\1[a-z]*e['\"]", re.IGNORECASE)
 
-# --- C7. extract() 接超全局（新代码不应出现，对齐 Rules §5） ---
+# --- C7. extract() 接超全局（新代码不应出现，对齐 安全红线） ---
 EXTRACT_UNTRUST = re.compile(
     r"\bext" + r"ract\s*\(\s*\$(?:_(?:POST|GET|REQUEST|COOKIE|FILES|SERVER|ENV)\b)",
     re.IGNORECASE,
 )
 
-# --- C8. 反射型 XSS（echo/print + 未转义超全局；**参数级豁免**，对齐 Rules §5） ---
+# --- C8. 反射型 XSS（echo/print + 未转义超全局；**参数级豁免**，对齐 安全红线） ---
 XSS_REFLECT = re.compile(
     r"(?:echo|print|printf)\b[^;]{0,80}\$_(?:GET|POST|REQUEST)\b", re.IGNORECASE)
 ESCAPE_NAMES = {"htmlspecialchars", "htmlentities", "strip_tags", "esc_html",
@@ -315,24 +330,28 @@ def _xss_exempt(line, span):
 
 
 def scan_sec_ext(text):
-    """逐行扫描 SQL 注入 / extract / 反射型 XSS（跳过注释行）。"""
+    """逐行扫描 SQL 注入 / extract / 反射型 XSS（跳过注释行）。
+
+    块注释剥离经 `LC.strip_block_comments` 单源（字符串内的 `/*` 不算注释开起，
+    闭合同行的后续代码保留进扫描）。
+    """
     out = []
-    for i, line in enumerate(text.splitlines(), start=1):
+    for i, line in LC.strip_block_comments(text):
         s = line.strip()
         if (s.startswith("//") or s.startswith("#") or s.startswith("*")
                 or s.startswith("/*")):
             continue
         if SQL_INJECT.search(line):
-            out.append("行 %d：SQL 注入——用户输入直接进入 SQL 字符串，须参数绑定（Rules §5）" % i)
+            out.append("行 %d：SQL 注入——用户输入直接进入 SQL 字符串，须参数绑定（安全红线）" % i)
         elif CMS_SQL_QUERY.search(line) or DEDESQL_QUERY.search(line):
-            out.append("行 %d：CMS SQL 注入——DB 查询方法拼接用户输入（Rules §5）" % i)
+            out.append("行 %d：CMS SQL 注入——DB 查询方法拼接用户输入（安全红线）" % i)
         elif PREG_E_EXEC.search(line):
-            out.append("行 %d：preg_replace 使用 /e 修饰符，PHP<7 可致代码执行（Rules §6）" % i)
+            out.append("行 %d：preg_replace 使用 /e 修饰符，PHP<7 可致代码执行（PHP 8 兼容）" % i)
         if EXTRACT_UNTRUST.search(line):
-            out.append("行 %d：extract() 接超全局数组，禁止处理不可信输入（Rules §5）" % i)
+            out.append("行 %d：extract() 接超全局数组，禁止处理不可信输入（安全红线）" % i)
         m = XSS_REFLECT.search(line)
         if m and not _xss_exempt(line, m.span()):
-            out.append("行 %d：反射型 XSS——未转义输出用户输入，须 htmlspecialchars()（Rules §5）" % i)
+            out.append("行 %d：反射型 XSS——未转义输出用户输入，须 htmlspecialchars()（安全红线）" % i)
     return out
 
 
@@ -345,40 +364,60 @@ def new_lines_of(ti, path):
     - `replace_in_file` → `new_str`（片段，天然只含本次改动）
     - `write_to_file` 且目标**已存在** → 与磁盘旧文件 diff，取 `+` 行
     - `write_to_file` 且目标**不存在** → `content` 全文（新建文件）
-    返回 `(文本, 说明)`；读旧文件失败或超限 → 退化为全文并标注（不静默漏检）。
+    返回 `(文本, 说明, 行号表)`：行号表为各新增行在**目标文件**中的真实行号
+    （diff hunk 头换算；replace 片段/新建全文为 None）。旧实现丢弃行号，
+    拒绝理由里的「行 N」是片段内序号，Agent 按它去目标文件定位会找错位置。
+    读旧文件失败或超限 → 退化为全文并标注（不静默漏检）。
     """
     content = ti.get("content") or ""
     new_str = ti.get("new_str") or ""
     if new_str:
-        return new_str, "replace 片段"
+        return new_str, "replace 片段", None
     if not content:
-        return "", "无内容"
+        return "", "无内容", None
     if not os.path.isfile(path):
-        return content, "新建全文"
+        return content, "新建全文", None
     try:
         if os.path.getsize(path) > MAX_DIFF_BYTES:
-            return content, "全文(超 1MB 退化)"
+            return content, "全文(超 1MB 退化)", None
         import difflib
         with open(path, encoding="utf-8", errors="ignore") as f:
             old = f.read()
-        added = [ln[1:] for ln in difflib.unified_diff(
-            old.splitlines(), content.splitlines(), lineterm="", n=0)
-            if ln.startswith("+") and not ln.startswith("+++")]
-        return "\n".join(added), "新增行 %d" % len(added)
+        added, line_map = [], []
+        line_no = 0
+        for ln in difflib.unified_diff(
+                old.splitlines(), content.splitlines(), lineterm="", n=0):
+            if ln.startswith("@@"):
+                m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", ln)
+                line_no = int(m.group(1)) if m else 0
+            elif ln.startswith("+") and not ln.startswith("+++"):
+                added.append(ln[1:])
+                line_map.append(line_no)
+                line_no += 1
+        return "\n".join(added), "新增行 %d" % len(added), line_map
     except Exception:
-        return content, "全文(旧文件读取失败)"
+        return content, "全文(旧文件读取失败)", None
+
+
+def _remap_problem_lines(problems, line_map):
+    """把问题描述里的片段相对行号「行 N」重映射为目标文件真实行号。"""
+    if not line_map:
+        return problems
+
+    def _sub(m):
+        n = int(m.group(1))
+        return "行 %d" % line_map[n - 1] if 1 <= n <= len(line_map) else m.group(0)
+
+    return [re.sub(r"行 (\d+)", _sub, p) for p in problems]
 
 
 def main():
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", "replace").lstrip("\ufeff")
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    LC.fix_stdio()
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    ti = data.get("tool_input", {}) or {}
+    ti = LC.tool_input_of(data)
     path = (ti.get("filePath") or ti.get("file_path") or ti.get("path") or "")
     if not path or not path.lower().endswith(TARGET_EXT):
         return 0
@@ -392,15 +431,15 @@ def main():
         return 0  # 逃生阀：显式标注放行
 
     # 只检「本次新增的文本」（覆盖写入不把历史存量当新问题）
-    scanned, how = new_lines_of(ti, path)
+    scanned, how, line_map = new_lines_of(ti, path)
     if not scanned.strip():
         return 0  # 本次无新增内容（如内容未变），无需检查
 
     problems = []
 
-    hit = [p for p in DEBUG_PATTERNS if p in scanned]
+    hit = [p.pattern for p in DEBUG_PATTERNS if p.search(scanned)]
     if hit:
-        problems.append("调试残留：%s（Rules §10）" % "、".join(hit))
+        problems.append("调试残留：%s（代码质量）" % "、".join(hit))
 
     sec = scan_security(scanned)
     problems.extend(sec[:5])
@@ -417,9 +456,12 @@ def main():
     if len(tr) > 8:
         problems.append("…另有 %d 处文本类问题未展开" % (len(tr) - 8))
 
+    # 行号重映射：片段相对行号 → 目标文件真实行号（diff hunk 换算）
+    problems = _remap_problem_lines(problems, line_map)
+
     # BOM 是「整个文件」的属性 → 用全文判定（BOM 自身即缺陷，不存在存量误报问题）
     if BOM_CHAR in whole:
-        problems.append("内容含 UTF-8 BOM（\\ufeff），会导致 PHP 输出隐藏字节（Rules §8）")
+        problems.append("内容含 UTF-8 BOM（\\ufeff），会导致 PHP 输出隐藏字节（编码规范）")
 
     # 语法检查必须用全文（php -l 需要完整文件）
     if content.lstrip().startswith("<?"):

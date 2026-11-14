@@ -18,7 +18,10 @@
 """
 import sys
 import os
-import json
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 依赖文件 → 扫描命令映射
 DEP_FILES = {
@@ -45,15 +48,11 @@ DEP_FILES = {
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -68,9 +67,9 @@ def main():
     if not scan_cmd:
         return 0
 
-    print("[DEP-SCAN] 检测到依赖文件变更: %s" % basename)
-    print("建议执行漏洞扫描: %s" % scan_cmd)
-    print("若存在已知漏洞，应在交付前在「已知限制/未验证项」中披露。")
+    LC.emit_context(["[DEP-SCAN] 检测到依赖文件变更: %s" % basename,
+                     "建议执行漏洞扫描: %s" % scan_cmd,
+                     "若存在已知漏洞，应在交付前在「已知限制/未验证项」中披露。"])
     return 0
 
 

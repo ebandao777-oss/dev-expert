@@ -25,12 +25,15 @@ SQL 关键字覆盖：
   - ORM 查询构造器：->where( / ->table( / ::table( / .where(
   - 批量执行：executemany
 
-非阻断 exit 1 回显 AI（与 select_star.py 一致）。
+非阻断：命中经 PostToolUse JSON 契约（hookSpecificOutput.additionalContext）回显 AI，exit 0（与 select_star.py 一致）。
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 受检查的文件扩展名
 TEXT_EXT = {".php", ".phtml", ".php3", ".php5", ".py", ".js", ".jsx",
@@ -74,9 +77,10 @@ RISK_PATTERNS = [
         re.IGNORECASE),
      "Python f-string SQL（变量插值）"),
 
-    # Python: % 格式化 SQL "SELECT ... %s" % var（仅当 var 是用户输入相关时）
+    # Python: % 格式化 SQL "SELECT ... %s" % var（仅当 var 是用户输入相关时；
+    # 括号元组与无括号单值两种写法均覆盖：% uid 与 % (uid,)）
     (re.compile(
-        r'["\']\s*' + SQL_KEYWORDS + r'[^"\']*%s[^"\']*["\']\s*%\s*\(',
+        r'["\']\s*' + SQL_KEYWORDS + r'[^"\']*%s[^"\']*["\']\s*%\s*\(?',
         re.IGNORECASE),
      "Python % 格式化 SQL（疑似拼接）"),
 
@@ -117,25 +121,14 @@ def find_sql_injection_risks(text):
     """逐行扫描，跳过注释，返回 (行号, 描述, 行内容) 列表。
 
     对每行：
-    1. 跳过注释行
-    2. 检查是否含风险模式
-    3. 若命中风险模式，检查同行是否有安全模式（有则跳过）
+    1. 块注释剥离经 `LC.strip_block_comments` 单源（字符串内的 `/*` 不算注释开起）
+    2. 跳过单行注释行
+    3. 检查是否含风险模式
+    4. 若命中风险模式，检查同行是否有安全模式（有则跳过）
     """
     hits = []
-    in_block = False
-    for i, line in enumerate(text.splitlines(), start=1):
+    for i, line in LC.strip_block_comments(text):
         s = line.strip()
-
-        # 块注释处理
-        if in_block:
-            if "*/" in line:
-                in_block = False
-            continue
-        if "/*" in line:
-            if "*/" in line:
-                continue
-            in_block = True
-            continue
 
         # 单行注释跳过
         if _is_comment(s):
@@ -153,15 +146,11 @@ def find_sql_injection_risks(text):
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -184,11 +173,10 @@ def main():
 
     hits = find_sql_injection_risks(text)
     if hits:
-        print("[SQL-INJECTION-WARN] 发现 SQL 注入风险（字符串拼接/变量插值）：")
-        for line_no, desc, preview in hits:
-            print("  行 %d [%s] %s" % (line_no, desc, preview))
-        print("建议改用预处理语句（prepare + bindParam/bindValue）或 ORM 查询构造器。")
-        return 1
+        lines = ["[SQL-INJECTION-WARN] 发现 SQL 注入风险（字符串拼接/变量插值）："]
+        lines += ["  行 %d [%s] %s" % (n, d, p) for n, d, p in hits]
+        lines.append("建议改用预处理语句（prepare + bindParam/bindValue）或 ORM 查询构造器。")
+        LC.emit_context(lines)  # PostToolUse 送达契约：stdout 只出 JSON（裸 print 不回传 Agent）
     return 0
 
 

@@ -6,7 +6,7 @@
 改写为 Python 以兼容 Windows 与所有 Agent 工具（CodeBuddy / Trae / Cursor /
 Claude Code / Codex / OpenClaw），不依赖单一平台的 bash 运行时。
 
-设计原则（与 dev-expert 现有 22 个防护 hook 一致）：
+设计原则（与 dev-expert 现有 28 个防护 hook 一致）：
 - 跨工具兼容：stdin 事件字段名多源容错（tool_input/filePath/file_path/path、
   tool_response/tool_output/output/result、prompt/query/user_input）。
 - 非阻塞：默认 exit 0（仅回显提醒文本，交 Agent 判断）；--strict 时命中 exit 1（强提醒）。
@@ -24,9 +24,17 @@ Claude Code / Codex / OpenClaw），不依赖单一平台的 bash 运行时。
 """
 import sys
 import os
-import json
 import re
 import argparse
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
+
+try:  # 控制台 GBK 兼容（提示文本与工具输出片段可能含中文/符号）
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
 
 # ---- 错误关键词（命令/工具输出扫描）----
 ERROR_PATTERNS = [
@@ -51,17 +59,8 @@ CORRECTION_PATTERNS = [
 
 def read_event():
     """容错读取 hook 事件 JSON；任何解析失败返回空 dict（静默 exit 0）。"""
-    try:
-        raw = sys.stdin.read()
-    except Exception:
-        return {}
-    raw = raw.lstrip("\ufeff")  # 容忍 UTF-8 BOM（项目 .md 常见）
-    if not raw.strip():
-        return {}
-    try:
-        return json.loads(raw)
-    except Exception:
-        return {}
+    payload, _err = LC.read_stdin_payload()
+    return payload if isinstance(payload, dict) else {}
 
 
 def pick(data, *keys, default=""):
@@ -134,7 +133,7 @@ def main():
     )
     parser.add_argument(
         "--index", default="",
-        help="error_index.md 路径（默认：从 PROJECT_ROOT 推断 .ai-memory/error_index.md）",
+        help="error_index.md 路径（默认经 ledger_common.err_index_path() 解析）",
     )
     args = parser.parse_args()
 
@@ -166,25 +165,25 @@ def main():
     if not signal_kind:
         return 0
 
-    # 去重 / Recurrence 提示
-    index_path = args.index
-    if not index_path:
-        proj = os.environ.get("PROJECT_ROOT", "")
-        if proj:
-            cand = os.path.join(proj, ".ai-memory", "error_index.md")
-            if os.path.isfile(cand):
-                index_path = cand
-    hits = find_recurrence(index_path, signal_word) if index_path else []
+    # 去重 / Recurrence 提示：索引定位经 LC 单源（禁硬编码 PROJECT_ROOT/.ai-memory 单候选）
+    index_path = args.index or LC.err_index_path() or ''
+    index_located = bool(index_path and os.path.isfile(index_path))
+    hits = find_recurrence(index_path, signal_word) if index_located else []
 
-    print("[LEARN-CAPTURE] 检测到可提炼信号（建议记录到 error-ledger）")
-    print("  类型: %s | 关键词: %s" % (signal_kind, signal_word))
-    print("  工具: %s" % (tool_name or "unknown"))
-    print("  片段: %s" % snippet.replace("\n", " ").strip())
+    lines = ["[LEARN-CAPTURE] 检测到可提炼信号（建议记录到 error-ledger）",
+             "  类型: %s | 关键词: %s" % (signal_kind, signal_word),
+             "  工具: %s" % (tool_name or "unknown"),
+             "  片段: %s" % snippet.replace("\n", " ").strip()]
     if hits:
-        print("  复现提示: 已记录 %s，建议更新其 Recurrence-Count" % ", ".join(hits))
+        lines.append("  复现提示: 已记录 %s，建议更新其 Recurrence-Count" % ", ".join(hits))
+    elif not index_located:
+        # 禁把「索引没找到」呈现成「没有历史记录」——那会诱导建重复条目
+        lines.append("  复现提示: 反册索引未定位（LC 解析未命中），去重提示不可用；"
+                     "设 AI_MEMORY_DIR 或在含 .ai-memory/ 的目录运行后重试")
     else:
-        print("  复现提示: 未见历史记录，建议新建 ERR-XXX 并附 Recurrence-Count: 1")
-    print("  动作: 在 .ai-memory/error_index.md 追加索引 + errors/ERR-XXX.md 单条（遵循 error-ledger 禁忌）")
+        lines.append("  复现提示: 未见历史记录，建议新建 ERR-XXX 并附 Recurrence-Count: 1")
+    lines.append("  动作: 落 errors/<年>/<月>/ERR-XXX.md 单条，再重跑索引生成器（禁手工追写索引行）")
+    LC.emit_context(lines)
 
     return 1 if args.strict else 0
 

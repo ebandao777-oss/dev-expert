@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""PostToolUse hook (GLOBAL): 写 .php 后做敏感信息静态扫描（对齐 Rules §5/§19）。
+"""PostToolUse hook (GLOBAL): 写 .php 后做敏感信息静态扫描（对齐 安全红线与脱敏）。
 
 仅模式匹配 + warning 回显（exit 0，非阻断）。覆盖：硬编码明文凭证、
 日志/文件写入含敏感变量。敏感词用拼接构造，避免被本地杀软启发式误删。
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 拼接构造，源码中不出现完整敏感词
 CREDS = re.compile(
@@ -22,22 +25,18 @@ SENS_VAR = re.compile("(?:pass" + "word|tok" + "en|sec" + "ret|phone|mobile|api"
 def scan(text):
     hits = []
     if CREDS.search(text):
-        hits.append("疑似硬编码明文凭证(口令/密钥/令牌)，须配置外置或环境变量（Rules §5）")
+        hits.append("疑似硬编码明文凭证(口令/密钥/令牌)，须配置外置或环境变量（安全红线）")
     if LOG_FN.search(text) and SENS_VAR.search(text):
-        hits.append("日志/文件写入可能含敏感变量(令牌/口令/手机号)，须脱敏（Rules §5/§19）")
+        hits.append("日志/文件写入可能含敏感变量(令牌/口令/手机号)，须脱敏（安全红线与脱敏）")
     return hits
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -59,9 +58,8 @@ def main():
 
     hits = scan(text)
     if hits:
-        print("[SECRET-WARN] 发现敏感信息隐患：")
-        for h in hits:
-            print("  - " + h)
+        LC.emit_context(["[SECRET-WARN] 发现敏感信息隐患："]
+                        + ["  - " + h for h in hits])
     return 0
 
 

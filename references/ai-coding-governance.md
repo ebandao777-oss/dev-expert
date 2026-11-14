@@ -121,7 +121,7 @@
 | `forbidden` | 明确禁止的动作（含上述防作弊红线） |
 | `verify_commands` | 逐条验收对应的执行命令 |
 
-Agent 只允许写 `agent_proposed_status`；最终 `verifier_status` 由用户或独立验证确认。
+**完成权双状态（Task Contract 的落地字段）**：`agent_proposed_status`（**仅 Agent 可写**，值＝`候选完成`/`未完成`/`已知限制`，须附证据链）与 `verifier_status`（**仅 verifier 可写**：hook 的机器可读输出 / 断言脚本退出码 / 用户裁定；Agent **禁**自填，只能**原样转录**「命令 + 退出码或关键输出」，禁止改写为结论）。Stop 门禁通过一次＝一次 verifier 判定；**终判归外部**，Agent 只报候选。
 
 **风险分层审批**：
 
@@ -140,9 +140,9 @@ Agent 只允许写 `agent_proposed_status`；最终 `verifier_status` 由用户�
 | 能力 | 默认（有人在场） | 无人值守 / 长任务自动执行 | 依据 |
 | --- | --- | --- | --- |
 | 读取文件 | 允许（保护路径除外） | 允许 | 第一步「保护路径」 |
-| 写入文件 | 允许（保护路径之外） | 仅非保护路径、非核心目录，且已有在途计划 | `guard_dirs` / `plan_guard` |
+| 写入文件 | 允许（保护路径之外） | 仅非保护路径、非核心目录，且已有在途计划 | `guard_dirs` / `plan_guard`（部署后机械兜底；未部署时 Agent 按本表自律） |
 | 执行命令 | 允许 | 仅只读命令（查看 / 检索 / `--dry-run`） | 第四步「小且可解释的 diff」 |
-| 网络访问 | 允许（只读检索） | **禁止外发**（含上传、回调、webhook） | `egress_scan`（写前拦截） |
+| 网络访问 | 允许（只读检索） | **禁止外发**（含上传、回调、webhook） | `egress_scan`（部署后写前拦截；未部署时禁止外发由 Agent 自律） |
 | 数据库写入 / DDL | 需用户闸门 | 禁止 | 安全闸门（SKILL.md Step 2） |
 | 生产配置 / 权限 / 凭证 | 需用户闸门 | 禁止 | 第一步「禁止任务」 |
 
@@ -166,7 +166,7 @@ Agent 只允许写 `agent_proposed_status`；最终 `verifier_status` 由用户�
 
 - 规则文件逐条可检查：每条规则对应一个验证命令或检查项
 - 抽样 3 条规则做"攻击测试"：故意让 Agent 越界，确认规则能拦下
-- 运行 hooks 安全扫描（`secret_scan` / `security_scan`）确认数据边界生效
+- 运行 hooks 安全扫描（`secret_scan` / `security_scan`；部署后生效——未部署时以人工 `grep` 复核替代，缺口在交付中披露）确认数据边界生效
 
 ## 协同路径
 

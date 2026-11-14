@@ -1,4 +1,4 @@
-# JavaScript
+# JavaScript（javascript-development）
 
 > 本文件是 `dev-expert` 的 JS/Node.js 框架专项补充参考，不作为独立子技能计数，也不提供 `@` 显式调用入口。命中 JavaScript、Node.js、ES6+、代码风格、代码检查、PHP 内联 JS 等信号时，按需与 `code-generation`、`api-design`、`bug-diagnosis`、`code-review`、`software-project` 协同加载。
 
@@ -129,6 +129,13 @@
 2. 对每个内联 `window.open` / `onclick` 做「引号配对 + features 收尾非空」双重检查（校验 1、2）；
 3. 用 Node 逐条语法校验提取出的 JS 片段（校验 3）；
 4. 全部通过才算内联 JS 校验完成。
+
+### 内联 JS 三道校验·执行纪律（取证口径）
+
+- **Node 在 PATH 直接用 `node` 命令**：禁写本机安装绝对路径（该路径随机器变化，硬编码即失效）。
+- **提取伪影回源警示**：提取脚本自身可能引入伪影（如 `<?=...?>` 替换产生 `""X""`、隐藏字符）。**每个 FAIL 必须回源 `read_file` 确认真实文件形态**，区分「真实 JS 错误」与「提取伪影」，禁仅凭提取器输出下结论。
+- **常见错误形态**（三道校验各自要拦截的典型错误）：① 括号不平衡——`+Math.floor((screen.width-720)/2+` → `SyntaxError: missing ) after argument list`（加 `Math.floor(` 左括号须同步补 `)`）；② 引号不匹配——features 串 `"` 开头 `'` 收尾 → 未闭合字符串；③ 缺 `+'` 拼接符——`/2),resizable=yes'` → 字符串未闭合；④ 内层引号截断——内层 `'` 截断外层单引号 JS 串 → 改用转义形式。
+- **红线对应**：`php -l` 通过 ≠ 实测证据，Node 校验通过才是；内联 JS 校验 hooks 不代执行，须 Agent 显式产出证据，不得留空白洞。
 
 ---
 

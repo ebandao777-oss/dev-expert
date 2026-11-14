@@ -17,10 +17,13 @@
 import sys
 import os
 import re
-import json
 import shutil
 import argparse
 from datetime import date, datetime
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 KEEP_DAYS = 14
 DATE_DIR_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
@@ -54,26 +57,13 @@ def resolve_memory_root():
     return None
 
 
-def emit(lines, event="PostToolUse", detail=None):
-    """JSON 契约输出：`detail` 给出时进 `systemMessage`（IDE UI 可见），
-    Agent 侧只收 `lines`（避免噪声）。"""
-    msg = "\n".join(lines)
-    print(json.dumps({
-        "systemMessage": "\n".join(list(detail) + list(lines)) if detail else msg,
-        "hookSpecificOutput": {"hookEventName": event, "additionalContext": msg},
-    }, ensure_ascii=False))
-
-
 def main():
     parser = argparse.ArgumentParser(description="日迹归档（>KEEP_DAYS 天）")
     parser.add_argument("--dry-run", action="store_true", help="只报告不移动（反例验证用）")
     args = parser.parse_args()
 
     # stdin 负载仅用于兼容性读取，不参与逻辑
-    try:
-        sys.stdin.buffer.read().decode("utf-8", "replace")
-    except Exception:
-        pass
+    LC.read_stdin_payload()
 
     mem_root = resolve_memory_root()
     if not mem_root:
@@ -120,7 +110,7 @@ def main():
                          % (len(archived), KEEP_DAYS, archived[0][:4], archived[0][4:6], archived[0]))
         if skipped:
             lines.append("memory_prune: 目标已存在，跳过归档（源保留，请人工核对）：" + "；".join(skipped))
-        emit(lines)
+        LC.emit_context(lines)
     return 0
 
 

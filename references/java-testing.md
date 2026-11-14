@@ -1,4 +1,4 @@
-# Java 测试专项参考
+# Java 测试专项参考（java-testing）
 
 > 本文件是 `test-generation` 的 Java/JUnit 补充参考，**不作为独立子技能计数，也不提供 `@` 显式调用入口**。命中 Java、JUnit 5、Mockito、Spring Boot Test、MockMvc、切片测试、Testcontainers 等信号时按需加载，并与 `java-development.md`、`api-design.md` 协同。
 

@@ -17,13 +17,17 @@
   异常一律静默 `exit 0`。
 
 测试参数（供造反例，生产不传）：`--root`
-退出码：0 = 未触发或无悬空（静默）；1 = 发现悬空（已回显）
+退出码：0 = 未触发 / 无悬空 / 校验器自身失败（均静默）；1 = 发现悬空（已回显）
 """
 import argparse
 import json
 import os
 import subprocess
 import sys
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
 # 技能根：脚本位于 <技能根>/hooks/ → 上溯一级
@@ -37,7 +41,7 @@ REFS_REL = "references"
 PATH_KEYS = ("filePath", "file_path", "path", "target_file", "notebook_path")
 CMD_KEYS = ("command", "cmd", "script")
 
-TIMEOUT = 15          # 子进程硬超时（秒），超时即静默放行
+TIMEOUT = 12          # 子进程硬超时（秒）：平台 timeout=15，留 3s 余量；超时即静默放行
 MAX_DETAIL_LINES = 8  # 回显明细上限（防刷屏）
 
 
@@ -81,10 +85,12 @@ def detect_target(tool_input, root):
         if (os.path.join(root, REFS_REL).replace("\\", "/").lower() in blob
                 and ".md" in blob):
             return True
-        # 兜底：相对路径写法（SKILL.md / references/xxx.md）
-        if any(rel.lower() in blob for rel in DOC_RELS):
+        # 兜底：相对路径写法（SKILL.md / references/xxx.md）按路径组件判定；
+        # 禁裸子串——`my-skill.md`/`xxx/faq.md` 命中子串会误触发全量校验
+        tokens = [t for t in blob.replace("\\", "/").split("/") if t]
+        if any(rel.lower() in [t.lower() for t in tokens] for rel in DOC_RELS):
             return True
-        if (REFS_REL + "/") in blob and ".md" in blob:
+        if any(t.lower() == REFS_REL.lower() for t in tokens) and ".md" in blob:
             return True
     except Exception:
         return False
@@ -98,13 +104,11 @@ def main():
     args = parser.parse_args()
     root = os.path.abspath(args.root)
 
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", "replace").lstrip("\ufeff")
-        data = json.loads(raw) if raw.strip() else {}
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0  # 解析异常一律放行（非阻断）
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     if not isinstance(tool_input, dict):
         return 0
     if not detect_target(tool_input, root):
@@ -119,15 +123,15 @@ def main():
     except Exception:
         return 0  # 超时/启动失败：静默放行
 
-    if proc.returncode == 0:
-        return 0  # 无悬空：静默（不产生噪声）
+    if proc.returncode != 1:
+        return 0  # 非「发现不匹配」（0=匹配 / 3=校验器自身失败）→ 静默，防假告警
 
     out = (proc.stdout or b"").decode("utf-8", "replace")
     detail = [ln.strip() for ln in out.splitlines()
               if ("不匹配" in ln or "期望" in ln or "上下文" in ln)][:MAX_DETAIL_LINES]
     if not detail:
-        detail = ["（校验器异常退出，未输出明细；请手动跑 step_ref_check.py 复核）"]
-    emit(["[STEP-REF] 跨文件步骤号一致性：发现不匹配（hook 自动执行，对齐 Rules §21 引用一致性）",
+        detail = ["（校验器未输出明细；请手动跑 step_ref_check.py 复核）"]
+    emit(["[STEP-REF] 跨文件步骤号一致性：发现不匹配（hook 自动执行，对齐 跨文件引用一致性）",
           "技能根: %s" % root] + detail +
          ["处置：改正引用文案或目标 reference 章节号；自查 `python hooks/step_ref_check.py`"])
     return 1

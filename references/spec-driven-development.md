@@ -251,20 +251,23 @@ REMOVED Requirements:
 - 使用RFC 2119关键词：MUST/SHALL（绝对要求）、SHOULD（建议）、MAY（可选）
 - 每个Requirement至少一个Scenario
 - Scenario使用Given/When/Then格式，可转化为自动化测试
-- 保持轻量：大多数变更使用Lite spec（简短需求+验收检查），高风险变更才用Full spec
+- 保持轻量：大多数变更使用 Lite spec（简短需求+验收检查），高风险变更才用 Full spec——区分判据：涉生产数据/权限/资金/不可逆迁移，或多模块契约变更 ⇒ Full；其余 ⇒ Lite
 - 模糊需求必须先深挖为判断标准、正反边界案例和验收证据，不得直接进入编码
 
 ## 失败回退机制
 
-| 步骤 | 失败条件 | 回退目标 | 最大重试 | 不可恢复时升级路径 |
-| - | - | - | - | - |
-| 第一步：明确意图（Proposal） | 用户需求过于模糊，无法提炼Intent/Scope/Approach | 列出2-3种理解，要求用户选择 | 2 | 输出"需求澄清问卷"，等待用户补充后继续 |
-| 第二步：模糊需求深挖与边界案例 | 模糊词无法转化为验收标准 | 列出 2-3 个互斥解释，请用户选择 | 2 | 输出"需求澄清问卷"，等待用户补充后继续 |
-| 第三步：编写 Requirements（ADDED/MODIFIED/REMOVED） | Requirement过于宽泛，无法生成可测试Scenario | 拆分为多个子Requirement，每个对应一个Scenario | 2 | 输出Requirement骨架，标注"待细化"，由用户补充 |
-| 第四步：编写Design（技术方案） | 技术方案与现有架构冲突 | 输出冲突点 + 备选方案 | 1 | 移交架构决策，输出Architecture Decision Record |
-| 第五步：生成Tasks（实现清单） | 任务依赖关系复杂，无法清晰分组为Wave | 按文件维度分组，标注"粗粒度依赖" | 1 | 输出依赖图，建议拆分为多个独立spec |
-| 第六步：编码前Spec验证 | Scenario不可测试或Given/When/Then不完整 | 退回第三步修订Scenario | 2 | 输出"spec不完整"清单，建议人工补充后再编码 |
-| 第七步：记录到项目记忆 | 项目记忆系统不可用 | 输出Spec和Design到本地文件 | 1 | 标注"规格未沉淀"，提示用户手动保存 |
+| 步骤 | 失败条件 | 回退目标 | 不可恢复时升级路径 |
+| - | - | - | - |
+| 第一步：明确意图（Proposal） | 用户需求过于模糊，无法提炼Intent/Scope/Approach | 列出2-3种理解，要求用户选择 | 输出"需求澄清问卷"，等待用户补充后继续 |
+| 第二步：模糊需求深挖与边界案例 | 模糊词无法转化为验收标准 | 列出 2-3 个互斥解释，请用户选择 | 输出"需求澄清问卷"，等待用户补充后继续 |
+| 第三步：编写 Requirements（ADDED/MODIFIED/REMOVED） | Requirement过于宽泛，无法生成可测试Scenario | 拆分为多个子Requirement，每个对应一个Scenario | 输出Requirement骨架，标注"待细化"，由用户补充 |
+| 第四步：编写Design（技术方案） | 技术方案与现有架构冲突 | 输出冲突点 + 备选方案 | 移交架构决策，输出Architecture Decision Record |
+| 第五步：生成Tasks（实现清单） | 任务依赖关系复杂，无法清晰分组为Wave | 按文件维度分组，标注"粗粒度依赖" | 输出依赖图，建议拆分为多个独立spec |
+| 第六步：编码前Spec验证 | Scenario不可测试或Given/When/Then不完整 | 退回第三步修订Scenario | 输出"spec不完整"清单，建议人工补充后再编码 |
+| 第七步：记录到项目记忆 | 项目记忆系统不可用 | 输出Spec和Design到本地文件 | 标注"规格未沉淀"，提示用户手动保存 |
+
+
+> 重试次数口径统一见 `delivery-assurance.md`「失败重试基线」，本表只列差异项（回退目标 / 升级路径）。
 
 ## 关联 reference
 

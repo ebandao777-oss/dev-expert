@@ -13,21 +13,28 @@
 """
 import sys
 import os
-import json
 import shutil
 import filecmp
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 保留最近 N 个历史版本（.bak / .bak.1 / ... / .bak.<N-1>）
 MAX_VERSIONS = 10
 
 # 仅备份源码/配置类文件，避免 .bak 污染图片等二进制
+# 22 类扩展名（含 `.htaccess`）+ DOTFILE_SUFFIXES 额外 3 个 = 生效 25 种
 BACKUP_EXT = {
     ".php", ".html", ".htm", ".js", ".css", ".json", ".py", ".txt",
     ".md", ".conf", ".xml", ".sql", ".inc", ".tpl", ".vue", ".ts",
     ".tsx", ".jsx", ".yml", ".yaml", ".ini", ".htaccess",
 }
+# 点文件名（`.htaccess`/`.gitignore` 等无扩展名形态）：splitext(".htaccess") 的
+# 扩展名为空串，仅靠 BACKUP_EXT 判定不生效，须按文件名后缀 endswith 补判
+DOTFILE_SUFFIXES = (".htaccess", ".gitignore", ".env", ".editorconfig")
 
-# 跳过这些目录（对齐 Rules §7.3 排查/忽略清单）
+# 跳过这些目录（对齐 排查跳过目录清单 排查/忽略清单）
 EXCLUDE_DIRS = {
     "backup", "vendor", "runtime", "node_modules", "uploads",
     ".git", ".codebuddy", "ecachefiles",
@@ -35,15 +42,11 @@ EXCLUDE_DIRS = {
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -63,7 +66,9 @@ def main():
     if any(part in EXCLUDE_DIRS for part in norm.split("/")):
         return 0
     # 仅备份源码/配置类扩展名
-    if os.path.splitext(norm)[1] not in BACKUP_EXT:
+    # 扩展名判定：集合命中或点文件名后缀命中（.htaccess 无扩展名形态）
+    if (os.path.splitext(norm)[1] not in BACKUP_EXT
+            and not norm.endswith(DOTFILE_SUFFIXES)):
         return 0
     # 新文件无需回滚
     if not os.path.isfile(path):
@@ -91,7 +96,9 @@ def main():
 
         # 备份当前文件
         shutil.copy2(path, bak)
-    except Exception:
+    except Exception as e:
+        sys.stderr.write("[BACKUP-WARN] 备份失败（%s）：%s；本次写入放行，但回滚网未建立\n"
+                         % (path, e))
         return 0
     return 0
 

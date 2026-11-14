@@ -5,7 +5,7 @@
 位置说明：本脚本是**主动调用的工具**，位于 `scripts/`（与 `build_graph.py` 同级），
 **不被** `hooks.json` 注册、不由 IDE 自动触发；`hooks/` 目录只放运行时钩子脚本。
 
-与 `hooks/install_hooks.py` 的分工（对齐 Rules §21 自动化守卫）：
+与 `hooks/install_hooks.py` 的分工（对齐 hooks 设计约束）：
 - `hooks/install_hooks.py`：只把 `hooks.json` 的占位符替换成真实路径（单一职责）。
 - 本脚本：**编排**——探测使用者机器上装了/在用哪些工具 → 决定各工具 hooks 配置落点
   → 幂等部署 → 校验回读。
@@ -71,6 +71,7 @@ PLACEHOLDER_PY = "{{PYTHON_BIN}}"
 PLACEHOLDER_DIR = "{{HOOKS_DIR}}"
 PY_NAME_RE = re.compile(r"([\w\-]+\.py)")
 ROOT_MARKERS = (".codebuddy", ".claude", ".trae", ".cursor", ".windsurf", ".ai-memory", ".git")
+# `--copy-to-project` 的默认落地相对目录（可用 --copy-rel 覆盖）
 COPY_REL = os.path.join(".codebuddy", "hooks")
 MAX_DETAIL = 20
 
@@ -468,7 +469,8 @@ def build_report(args):
     rp["installed_json"] = installed_path
 
     if not args.apply:
-        # dry-run：只统计，不写盘
+        # dry-run：只统计，不写盘；目标配置损坏时同样以 rc=3 反映（防自动化把失败读成成功）
+        dry_failed = 0
         for item in plan:
             try:
                 cfg = load_config(item["cfg"])
@@ -476,18 +478,20 @@ def build_report(args):
                 item["add_entries"], item["skip_entries"] = len(added), len(skipped)
             except ValueError as e:
                 item["error"] = "配置解析失败（apply 时将拒绝写入）：%s" % e
-        return rp, 0
+                dry_failed += 1
+        return rp, (3 if dry_failed else 0)
 
     # --- apply ---
     failed = 0
     try:
-        raw, _tpl = load_template(template_path)
+        raw, tpl = load_template(template_path)
         rendered = raw.replace(PLACEHOLDER_PY, python_bin.replace("\\", "\\\\")) \
                       .replace(PLACEHOLDER_DIR, hooks_dir.replace("\\", "\\\\"))
         json.loads(rendered)
+        # _comment 保真：占位符替换会一并改写顶层 "_comment"，故用模板原文回填再加标记
         m = re.search(r'"_comment"\s*:\s*"((?:[^"\\]|\\.)*)"', rendered)
         if m:
-            tail = json.loads('"%s"' % m.group(1)) + GENERATED_COMMENT_SUFFIX
+            tail = (tpl.get("_comment") or "") + GENERATED_COMMENT_SUFFIX
             rendered = (rendered[:m.start()] + '"_comment": ' + json.dumps(tail, ensure_ascii=False)
                         + rendered[m.end():])
         json.loads(rendered)
@@ -510,8 +514,8 @@ def build_report(args):
         return rp, 3
 
     eff_hooks_dir = hooks_dir
-    if args.copy_to_project and root and not root_is_skill:
-        dest_dir = os.path.join(root, COPY_REL)
+    if args.copy_to_project and root and not root_is_skill and plan:
+        dest_dir = os.path.join(root, args.copy_rel)
         copied, skip_files = [], []
         try:
             os.makedirs(dest_dir, exist_ok=True)
@@ -527,6 +531,8 @@ def build_report(args):
         except Exception as e:
             rp["errors"].append("复制脚本失败：%s" % e)
             failed += 1
+    elif args.copy_to_project:
+        rp["warnings"].append("--copy-to-project 已忽略：当前无可用部署落点（plan 为空）")
 
     for item in plan:
         try:
@@ -630,7 +636,9 @@ def main():
     parser.add_argument("--tools", default="", help="限定工具 id（逗号分隔，如 codebuddy,trae；默认全部探测到的）")
     parser.add_argument("--first-only", action="store_true", help="只处理探测到的第一个工具的首个落点")
     parser.add_argument("--copy-to-project", action="store_true",
-                        help="把脚本复制到 <项目根>/.codebuddy/hooks/（已存在同名则跳过）")
+                        help="把脚本复制到 <项目根>/<--copy-rel>（已存在同名则跳过）")
+    parser.add_argument("--copy-rel", default=COPY_REL,
+                        help="--copy-to-project 的落地相对目录（默认 %s）" % COPY_REL)
     parser.add_argument("--apply", action="store_true", help="实际落地（默认 dry-run，不写任何文件）")
     parser.add_argument("--allow-overwrite", action="store_true",
                         help="同名脚本已由其他路径注册时替换（默认跳过）")

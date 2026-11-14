@@ -3,7 +3,11 @@
 """跨文件步骤号一致性检查器。
 
 扫描 SKILL.md / README.md / FAQ.md 中所有形如「<reference名> 第<中文数字>步」的引用，
-比对目标 reference 文件实际「### 第N步」章节号，报告不匹配项。
+比对目标 reference 文件实际「第N步」章节号，报告不匹配项。
+
+reference 名单按 `references/*.md` 动态发现（含 25 个专项 reference），禁硬编码白名单；
+步骤标题 H2/H3 均认（`root-cause-debugging`/`dev-navigation` 用 H2）；同一句出现多个
+步骤号时逐个回溯最近的 reference 名，禁只查首个。
 
 用于防止步骤号漂移（如 v1.9.0 新增「第二步点五」导致后续步骤号 +1 后，
 历史变更日志/FAQ 中的步骤号引用未同步更新）。
@@ -13,7 +17,8 @@
 
 退出码：
   0 = 全部匹配
-  1 = 发现不匹配或错误
+  1 = 发现不匹配
+  3 = 校验器自身错误（如 references 目录不存在；与 rc=1 分流，供下游区分「真悬空」与「自身失败」）
 """
 import argparse
 import os
@@ -26,24 +31,36 @@ CN_NUM = {
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
 }
 
-# 匹配「<reference名>.md ... 第<中文数字>步」或「`<reference名>` ... 第<中文数字>步」
-# reference 名形如 software-project / code-generation / bug-diagnosis 等
-REF_RE = re.compile(
-    r'`?([a-z][a-z0-9-]+)(?:\.md)?`?[\s\S]{0,30}?第([一二三四五六七八九十]+)步'
-)
+# 步骤号引用与 reference 名分开扫描：同一句可有多个「第N步」，逐个回溯最近的 ref
+CN_STEP_RE = re.compile(r'第([一二三四五六七八九十]+)步')
+REF_TOKEN_RE = re.compile(r'`?([a-z][a-z0-9-]+)(?:\.md)?`?')
+REF_WINDOW = 120  # 「第N步」向左回溯上限；再按句末/换行截断，防跨句误配
 
-# 匹配目标文件中的「### 第<N>步：」章节标题
-STEP_HEAD_RE = re.compile(r'^###\s*第([一二三四五六七八九十]+)步', re.MULTILINE)
 
-# 已知的 19 个子技能 reference 名（用于过滤误匹配；与 SKILL.md / README / FAQ 的"19 个子技能"口径一致）
-KNOWN_REFS = {
-    "software-project", "website-project", "api-design", "bug-diagnosis",
-    "karpathy-coding-guidelines", "spec-driven-development", "code-review",
-    "code-generation", "task-decomposition-and-execution", "tech-selection",
-    "doc-generation", "test-generation", "performance-benchmark", "refactoring",
-    "project-memory-management", "cms-development", "frontend-design",
-    "mysql-database", "project-knowledge-graph",
-}
+def left_context(content, pos):
+    """取「第N步」左侧同一句内的文本：上限 REF_WINDOW，截断在最近句末/换行/表格分隔后。"""
+    seg = content[max(0, pos - REF_WINDOW):pos]
+    cut = max(seg.rfind('。'), seg.rfind('；'), seg.rfind('\n'), seg.rfind('|'))
+    return seg[cut + 1:] if cut >= 0 else seg
+
+# 匹配目标文件中的「第N步」章节标题（H2/H3 均认）
+STEP_HEAD_RE = re.compile(r'^#{2,3}\s*第([一二三四五六七八九十]+)步', re.MULTILINE)
+
+
+def discover_refs(ref_root):
+    """目录实存 ∪ routing.md 登记：新增 ref 自动覆盖，删除文件后仍能报悬空。"""
+    refs_dir = os.path.join(ref_root, "references")
+    names = set()
+    try:
+        names = {os.path.splitext(n)[0] for n in os.listdir(refs_dir) if n.endswith(".md")}
+    except OSError:
+        return set()
+    try:
+        with open(os.path.join(refs_dir, "routing.md"), encoding="utf-8", errors="ignore") as f:
+            names |= set(re.findall(r'references/([a-z0-9-]+)\.md', f.read()))
+    except (OSError, UnicodeDecodeError):
+        pass
+    return names
 
 
 def cn_to_int(cn):
@@ -78,36 +95,50 @@ def find_step_heads(content):
     return steps
 
 
-def check_file(ref_root, src_path, src_name):
-    """检查单个源文件中的所有步骤号引用。"""
+def check_file(ref_root, src_path, src_name, known_refs):
+    """检查单个源文件中的所有步骤号引用（同句多号逐个回溯最近 ref）。"""
     try:
         with open(src_path, encoding="utf-8") as f:
             content = f.read()
-    except OSError as e:
+    except (OSError, UnicodeDecodeError) as e:
+        # UnicodeDecodeError 是 ValueError 子类（非 OSError）：文件被存成 GBK 时
+        # 旧实现穿透 except 以 exit 1 崩溃，被下游 step_ref_guard 误判为「发现不匹配」假告警
         print("[STEP-CHECK] 错误：读取 %s 失败: %s" % (src_name, e), file=sys.stderr)
         return [], 0
 
     issues = []
     checked = 0
     seen = set()  # 去重：(ref, expected)
-    for m in REF_RE.finditer(content):
-        ref_name = m.group(1)
-        cn_step = m.group(2)
+    for m in CN_STEP_RE.finditer(content):
+        cn_step = m.group(1)
         expected = cn_to_int(cn_step)
-        # 只检查已知的 reference 名，过滤误匹配
-        if ref_name not in KNOWN_REFS:
+        if expected <= 0:
+            continue
+        left = left_context(content, m.start())
+        names = [c.group(1) for c in REF_TOKEN_RE.finditer(left)]
+        ref_name = next((n for n in reversed(names) if n in known_refs), None)
+        if ref_name is None:
             continue
         key = (ref_name, expected)
         if key in seen:
             continue
         seen.add(key)
         ref_path = os.path.join(ref_root, "references", ref_name + ".md")
+        ctx = (left + m.group(0)).replace("\n", " ").strip()[-80:]
         if not os.path.isfile(ref_path):
+            issues.append({
+                "src": src_name,
+                "ref": ref_name,
+                "expected_cn": cn_step,
+                "expected_n": expected,
+                "actual": "文件不存在（悬空引用）",
+                "context": ctx,
+            })
             continue
         try:
             with open(ref_path, encoding="utf-8") as f:
                 ref_content = f.read()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         actual_steps = find_step_heads(ref_content)
         checked += 1
@@ -121,7 +152,7 @@ def check_file(ref_root, src_path, src_name):
                 "expected_cn": cn_step,
                 "expected_n": expected,
                 "actual": actual_str,
-                "context": m.group(0).replace("\n", " ")[:80],
+                "context": ctx,
             })
     return issues, checked
 
@@ -131,7 +162,7 @@ def _fix_stdout_encoding():
     若 stdout 编码非 utf-8 且无缓冲能力，回退到对无法编码字符做替换，保证脚本不崩。"""
     try:
         if sys.stdout.encoding and sys.stdout.encoding.lower().replace("-", "") not in (
-            "utf8", "utf8"
+            "utf8",
         ):
             import io
             sys.stdout = io.TextIOWrapper(
@@ -159,16 +190,17 @@ def main():
     refs_dir = os.path.join(root, "references")
     if not os.path.isdir(refs_dir):
         print("[STEP-CHECK] 错误：references 目录不存在: %s" % refs_dir, file=sys.stderr)
-        return 1
+        return 3  # 校验器自身错误，与「发现不匹配」的 rc=1 分流（下游据码判定，防误报）
 
     src_files = ["SKILL.md", "README.md", "FAQ.md"]
+    known_refs = discover_refs(root)
     all_issues = []
     total_checked = 0
     for src in src_files:
         src_path = os.path.join(root, src)
         if not os.path.isfile(src_path):
             continue
-        issues, checked = check_file(root, src_path, src)
+        issues, checked = check_file(root, src_path, src, known_refs)
         all_issues.extend(issues)
         total_checked += checked
 

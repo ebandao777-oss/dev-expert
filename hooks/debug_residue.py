@@ -2,18 +2,21 @@
 # -*- coding: utf-8 -*-
 """PostToolUse hook (GLOBAL): 写源码后扫描调试残留（多语言）。
 
-对齐 Rules §10（错误闭环/勿留调试）。覆盖模式：
+对齐 代码质量（错误闭环/勿留调试）。覆盖模式：
 - PHP：var_dump / print_r / var_export / die() / exit()
 - JS/TS：console.log / console.debug
 - Java/Kotlin：System.out|err.print[ln|f]() / printStackTrace()
 - Laravel/Symfony：dd() / dump()
 仅对文本源文件生效（含 .java/.kt/.gradle/.xml/.sql 等），跳过 tests 目录（测试辅助允许）。
-非阻断 exit 1 回显 AI；提示语为「请确认是否应保留」——CLI 工具的正常 stdout 输出可能命中。
+非阻断：命中经 PostToolUse JSON 契约回显 AI，exit 0；提示语为「请确认是否应保留」——CLI 工具的正常 stdout 输出可能命中。
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 TEXT_EXT = {
     ".php", ".html", ".htm", ".js", ".css", ".py", ".json", ".md", ".txt",
@@ -35,15 +38,11 @@ DEBUG = re.compile(
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -72,10 +71,9 @@ def main():
         line = text.count("\n", 0, m.start()) + 1
         hits.append((line, m.group(0).strip()))
     if hits:
-        print("[DEBUG-WARN] 发现调试残留，请确认是否应保留（Rules §10）：")
-        for line, tok in hits:
-            print("  行 %d: %s" % (line, tok))
-        return 1
+        lines = ["[DEBUG-WARN] 发现调试残留，请确认是否应保留（代码质量）："]
+        lines += ["  行 %d: %s" % (n, tok) for n, tok in hits]
+        LC.emit_context(lines)  # PostToolUse 送达契约：stdout 只出 JSON（裸 print 不回传 Agent）
     return 0
 
 

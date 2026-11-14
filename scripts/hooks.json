@@ -71,6 +71,26 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "write_to_file|replace_in_file|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"{{PYTHON_BIN}}\" \"{{HOOKS_DIR}}/err_entry_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_to_file|replace_in_file|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"{{PYTHON_BIN}}\" \"{{HOOKS_DIR}}/success_entry_guard.py\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -239,7 +259,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"{{PYTHON_BIN}}\" \"{{HOOKS_DIR}}/rule_ref_guard.py\"",
+            "command": "\"{{PYTHON_BIN}}\" \"{{HOOKS_DIR}}/step_ref_guard.py\"",
             "timeout": 15
           }
         ]

@@ -16,14 +16,14 @@
 """
 import sys
 import os
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 # 仅检查 PHP 文件（国内 CMS 主要语言）
 TARGET_EXT = ".php"
-
-# 用户输入源（PHP 超全局变量）
-USER_INPUT = r"\$_(?:GET|POST|REQUEST|COOKIE|SERVER)\b"
 
 # 转义/安全函数（同行出现则跳过）
 SAFE_FUNC = (
@@ -338,7 +338,9 @@ PATTERNS = [
     {
         "id": "PREG_E_EXEC",
         "regex": re.compile(
-            r"preg_replace\s*\([^)]*['\"][^'\"]*[a-z]?e[a-z]?['\"]",
+            # e 限定在 pattern 串 `/.../` 的修饰符组（`/a/e`、`/foo/imsxe`）；
+            # 第二参数替换串不参与命中，消除 `'value'/'name'` 等 e 尾串误报。
+            r"preg_replace\s*\(\s*['\"][^'\"]*/[^'\"]*/[imsxUe]*e[imsxUe]*['\"]\s*,",
             re.IGNORECASE
         ),
         "msg": "代码执行：preg_replace 使用 /e 修饰符（PHP<7 代码执行）",
@@ -408,15 +410,11 @@ SAFE_RE = re.compile("|".join(SAFE_FUNC), re.IGNORECASE)
 
 
 def main():
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
@@ -426,6 +424,7 @@ def main():
     if not path:
         return 0
 
+    path = os.path.abspath(path)  # CWD 与工具不一致时 open 会失败 ⇒ 静默漏检整套规则
     if not path.lower().endswith(TARGET_EXT):
         return 0
 
@@ -464,6 +463,7 @@ def main():
         for pat in PATTERNS:
             if pat["regex"].search(line):
                 hits.append((i, pat["id"], pat["msg"], stripped[:120]))
+                break  # 同行只报一次（防语义重复规则重复告警、计数虚高）
 
     # 中间变量 LFI：include/require 的参数是被用户输入赋值过的变量
     if tainted_vars:
@@ -488,14 +488,15 @@ def main():
     if not hits:
         return 0
 
-    print("[CMS-RISK] 检测到 %d 处 CMS 高危风险 (%s):" % (len(hits), path))
+    lines = ["[CMS-RISK] 检测到 %d 处 CMS 高危风险 (%s):" % (len(hits), path)]
     for line_no, risk_id, msg, code in hits[:20]:
-        print("  L%d [%s] %s" % (line_no, risk_id, msg))
-        print("    > %s" % code)
+        lines.append("  L%d [%s] %s" % (line_no, risk_id, msg))
+        lines.append("    > %s" % code)
     if len(hits) > 20:
-        print("  ... 还有 %d 处" % (len(hits) - 20))
-    print("[CMS-RISK] 建议使用预处理语句/参数绑定/转义函数修复")
-    return 1
+        lines.append("  ... 还有 %d 处" % (len(hits) - 20))
+    lines.append("[CMS-RISK] 建议使用预处理语句/参数绑定/转义函数修复")
+    LC.emit_context(lines)  # PostToolUse 送达契约：stdout 只出 JSON（裸 print 不回传 Agent）
+    return 0
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@
   且它正是规则 B 推荐的替代写法——拦下它会自相矛盾。
 - B. 命令含 `-m py_compile` 或 `py_compile.` → 要求改用 `ast.parse` 做零产物语法自检。
 
-字段来源：命令类工具的命令串（`command` / `cmd` / `script`，与 `rule_ref_guard.py` 同口径）；
+字段来源：命令类工具的命令串（`command` / `cmd` / `script`，与 `step_ref_guard.py` 同口径）；
 写类工具（无命令字段）自然放行。
 
 逃生阀与失败放行（对齐本包「绝不误阻断」原则）：
@@ -22,16 +22,21 @@
 
 退出码：命中 → 2（拒绝并把理由回传 Agent）；否则 0。
 """
+import os
 import sys
-import json
 import re
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 ALLOW_MARK = "hook-allow"
 CMD_KEYS = ("command", "cmd", "script")
 
-# A. 内联 Python：py / python / python3（含 `.exe` 与引号形式），容许 -B / -u / -3 等中间标志。
-# 实测教训：早期只覆盖 `python -c` 一种写法，漏掉本包惯用的 `python -B -c`（运行时负对照实测漏放）。
-_INLINE_PY = re.compile(r'\b(?:py|python3?)(?:\.exe)?["\']?\s+(?:-\S+\s+)*-c\b', re.IGNORECASE)
+# A. 内联 Python：py / python / python3（含 `.exe`、补丁号 `python3.11` 与引号形式），
+# 容许 -B / -u / -3 中间标志。实测教训：`python -B -c` 与 `python3.11 -c` 曾漏放。
+_INLINE_PY = re.compile(
+    r'\b(?:py|python3?(?:\.\d+)?)(?:\.exe)?["\']?\s+(?:-\S+\s+)*-c\b', re.IGNORECASE)
 # A. 危险载荷字符：换行（真多行）与反斜杠（正则 / 转义）
 _RISKY_CHARS = ("\n", "\\")
 # B. 语法自检误用 py_compile（必写 .pyc）
@@ -73,15 +78,11 @@ def _fix_stdout_encoding():
 
 def main():
     _fix_stdout_encoding()
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     if not isinstance(tool_input, dict):
         tool_input = {}
     src = tool_input or data

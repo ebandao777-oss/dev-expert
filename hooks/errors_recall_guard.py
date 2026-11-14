@@ -1,164 +1,151 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""PostToolUse hook (GLOBAL, 非阻断): 写码前自动提示踩坑册命中（对齐 error-ledger「动手前必查」）。
+"""PostToolUse hook (GLOBAL, 非阻断): 写码前自动提示双册命中 + 命中自动记账。
 
-- 读取 `error_index.md` 触发关键词，对本次写操作的「文件名（不含目录）+ 内容」做轻量匹配
-  （只取文件名：完整路径里的泛词会让整个目录下的任意写操作常驻误报）。
-- 命中且目标不在记忆维护区 → 输出 [ERR-RECALL] 提醒，提示先 read_file 复核单条。
-- 始终 exit 0（非阻断）：避免误伤正常写流；钩子仅作托底提醒。
-- 记忆维护类写（`.ai-memory/` 下）直接跳过，避免自噪声。
+- 反样本册 `error_index.md` → [ERR-RECALL]；正样本册 `success_index.md` → [SUC-RECALL]。
+  对本次写操作的「文件名（不含目录）+ 内容」做轻量匹配（只取文件名：完整路径里的泛词
+  会让整个目录下的任意写操作常驻误报）。
+- 单一召回通道（铁律）：两册由本 hook 一并承担、同一去重口径、**每册独立预算
+  MAX_HITS=3**；禁为正册另建第二个提醒类 hook。
+- **命中记账（闭环机械化，Plan/49）**：召回判定成立即把该条 front-matter 的
+  `hit_count` +1、`last_hit_at` 刷新；仅泛用短词（boundary 通道）命中时
+  `low_quality_hit_count` +1（低质命中嫌疑，供人工精修评审，不触发自动降级）。
+  记账先于展示预算截断——挂在展示面上会漏计去重命中与超预算命中，使
+  「连续 N 个月召回 0 次 ⇒ 死触发词」判据永久失真。记账失败按**条目号**留痕
+  （只记数量无法定位是哪条失败，痕迹不可定位比无痕迹更危险）。
+- 始终 exit 0（非阻断）；记忆维护类写（记忆根下）直接跳过，避免自噪声。
+- 任一册缺失即静默跳过该册（无记忆体系的项目不产生噪声）。
 
-记忆根目录解析顺序（`resolve_index_path`）：环境变量 `AI_MEMORY_DIR` → 环境变量
-`PROJECT_ROOT` + `.ai-memory` → 从 cwd 逐级上溯 → 从脚本位置逐级上溯。全部未命中
-则静默 exit 0（无记忆体系的项目不产生噪声）。
+记忆根/索引解析/触发词判据全部经 `ledger_common` 单源（禁在本文件另写第二份解析）。
 退出码：本 hook 注册在 PostToolUse（Pre 侧无送达通道），始终 0。
 """
-import sys
-import os
+import datetime
+import io
 import json
+import os
 import re
+import sys
 
-SKIP_MARKERS = (".ai-memory",)
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
+
+try:  # 控制台 GBK 兼容（提示文本含中文与符号）
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+except Exception:
+    pass
+
 MAX_HITS = 3
+_BOM = '﻿'
+_BOOK_DIR = {'err': 'errors', 'suc': 'success'}
 
 
-SEP_RE = re.compile(r"[/，、,；;]")
+def _skip_path(path):
+    """记忆维护类写（记忆根下）跳过，避免自噪声（记账/改索引不触发召回）。"""
+    norm = os.path.abspath(path).replace('\\', '/').lower()
+    if '.ai-memory' in norm:
+        return True
+    root = LC.memory_root()
+    if root:
+        r = os.path.abspath(root).replace('\\', '/').lower()
+        if norm.startswith(r + '/') or norm == r:
+            return True
+    return False
 
 
-def resolve_index_path():
-    """解析 `error_index.md` 路径；无法确定时返回 None（静默）。"""
-    env_dir = os.environ.get("AI_MEMORY_DIR", "")
-    if env_dir:
-        cand = os.path.join(env_dir, "error_index.md")
+def _entry_path(book, entry_id):
+    """索引行 entry_id（可带 `年/月/` 前缀）→ 单条文件路径；找不到时走目录遍历兜底。"""
+    root = LC.memory_root()
+    if not root:
+        return None
+    base = entry_id.split('/')[-1]
+    cand = os.path.join(root, _BOOK_DIR[book], entry_id + '.md')
+    if os.path.isfile(cand):
         return cand
-    roots = []
-    proj = os.environ.get("PROJECT_ROOT", "")
-    if proj:
-        roots.append(os.path.abspath(proj))
-    starts = [os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
-    for start in starts:
-        d = os.path.abspath(start)
-        while True:
-            roots.append(d)
-            nd = os.path.dirname(d)
-            if nd == d:
-                break
-            d = nd
-    seen = set()
-    for r in roots:
-        if r in seen:
-            continue
-        seen.add(r)
-        cand = os.path.join(r, ".ai-memory", "error_index.md")
-        if os.path.isfile(cand):
-            return cand
+    d = os.path.join(root, _BOOK_DIR[book])
+    if os.path.isdir(d):
+        for dp, _dn, fn in os.walk(d):
+            if base + '.md' in fn:
+                return os.path.join(dp, base + '.md')
     return None
 
 
-def _looks_like_keyword(s):
-    """触发词判据：含分隔符（触发词常以 / 或逗号分隔）或为长描述串。"""
-    return bool(SEP_RE.search(s)) or len(s) > 16
+def _bump(book, entry_id, weak=False):
+    """消费记账：单条 front-matter `hit_count` +1、`last_hit_at` 刷新，
+    `low_quality_hit_count`（weak=True 时）+1。
 
-
-def _split_cells(line):
-    """去掉首尾管线后按 `|` 全拆分并 strip（保留列序，供右侧定列取值）。"""
-    s = line.strip()
-    if s.startswith("|"):
-        s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [c.strip() for c in s.split("|")]
-
-
-def parse_row(line):
-    """解析一行索引 → (err_id, keyword, desc)；非数据行返回 None。
-
-    兼容两种列序：
-    - 本技能模板（≥6 列）：`ERR-ID | 一句话描述 | 根因分类 | 触发关键词 | 日期 | Recurrence-Count`
-      → 触发词按**右侧定列**取（keyword=cells[-3]），描述用 `|` 回拼 cells[1:-4]；
-        故描述内含 `|` 时列序不会左移、触发词不会被顶掉。
-    - 精简 3 段：`ERR-ID | 触发关键词 | 描述` → keyword 取 index 1，desc 取 index 2。
+    - 只改 front-matter 区：行级原位替换，缺失则追加在 front-matter 末行；
+    - 保留原行尾风格（\\r\\n / \\n），正文一字不动；
+    - 原子写（临时文件 + os.replace）并回读校验（行首锚定计数——`low_quality_hit_count:`
+      含子串 `hit_count:`，用 count() 会自增成 2）；
+    - 失败返回 (False, 原因)——原因必须可定位（ERR-229：只记「失败 N 条」不可定位）。
     """
-    cells = _split_cells(line)
-    if len(cells) < 2 or not cells[0]:
-        return None
-    if len(cells) >= 6:
-        return cells[0], cells[-3], "|".join(cells[1:-4]).strip()
-    err_id, second = cells[0], cells[1]
-    third = "|".join(cells[2:]) if len(cells) > 2 else ""
-    # 4~5 段旧写法：第二段为描述，第三段起续接「根因分类 | 触发关键词 …」→ 触发词取 rest[1]
-    if third and "|" in third:
-        rest = cells[2:]
-        keyword = rest[1] if len(rest) > 1 else ""
-        if keyword:
-            return err_id, keyword, second
-    # 3 段（或续接列不含更多列）：沿用「触发词在第二段」口径
-    if _looks_like_keyword(second) or not third:
-        return err_id, second, third
-    return err_id, second, third
-
-
-def load_triggers(index_path):
-    """解析 index 文件，返回 [(err_id, keyword, desc)]。
-
-    - 遇「## 归档区」停止：归档坑不参与召回。
-    - 表头行（含 `ERR-ID`）/ 分隔行（`|---`）跳过。
-    """
-    if not index_path or not os.path.isfile(index_path):
-        return []
-    out = []
+    path = _entry_path(book, entry_id)
+    if not path:
+        return False, 'entry-not-found'
     try:
-        with open(index_path, encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                if s.startswith("##"):
-                    if "归档" in s:
-                        break
-                    continue
-                if s.startswith("#") or s.startswith(">"):
-                    continue
-                if s.startswith("|") and ("ERR-ID" in s or set(s) <= set("|-: ")):
-                    continue
-                row = parse_row(s.lstrip("|"))
-                if row and row[1]:
-                    out.append(row)
-    except OSError:
-        return []
-    return out
-
-
-WORD_ASCII_RE = re.compile(r"^[0-9a-z_]+$")
-MIN_ASCII_BOUNDARY_LEN = 4  # 4~5 字母纯词走词边界匹配（form/table/special…）
-
-
-def tokenize(keyword):
-    """返回 (strong, boundary)：strong 走子串匹配，boundary 走词边界匹配。
-
-    - 仅按分隔符（/，、,；;）切词，**不按空格切**：多词短语（如 CREATE TABLE）
-      须保持整体，否则会被劈成 CREATE 后子串命中 imagecreatetruecolor 等致误报。
-    - ASCII >=6：子串匹配（self.location / event-stream 等长短语）。
-    - ASCII 4~5 且纯字母数字：改为**词边界**匹配，既救回 form/table 这类高频
-      触发词，又不会让 create 命中 imagecreatetruecolor。
-    - 中文保留 >=2 字：子串误报极低（中文无英文式词缀）。
-    """
-    strong, boundary = [], []
-    for t in re.split(r"[/\，、,；;]+", keyword):
-        t = t.strip()
-        if not t:
-            continue
-        low = t.lower()
-        if t.isascii():
-            if len(t) >= 6:
-                strong.append(low)
-            elif len(t) >= MIN_ASCII_BOUNDARY_LEN and WORD_ASCII_RE.match(low):
-                boundary.append(low)
+        with io.open(path, encoding='utf-8', newline='') as fh:
+            text = fh.read()
+        lines = text.splitlines(keepends=True)
+        # 定位 front-matter 区块（首行 --- 至下一个 --- ）
+        if not lines or lines[0].lstrip(_BOM).strip() != '---':
+            return False, 'no-front-matter'
+        end = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() == '---':
+                end = i
+                break
+        if end is None:
+            return False, 'fm-unclosed'
+        hit_i = last_i = low_i = -1
+        cnt = low_cnt = 0
+        for i in range(1, end):
+            ln = lines[i]
+            if ln.startswith('hit_count:'):
+                hit_i = i
+                m = re.match(r'^\d+', ln.split(':', 1)[1].strip())
+                cnt = int(m.group(0)) if m else 0
+            elif ln.startswith('last_hit_at:'):
+                last_i = i
+            elif ln.startswith('low_quality_hit_count:'):
+                low_i = i
+                m = re.match(r'^\d+', ln.split(':', 1)[1].strip())
+                low_cnt = int(m.group(0)) if m else 0
+        now = datetime.datetime.now().isoformat(timespec='seconds')
+        new_keys = []
+        if hit_i >= 0:
+            lines[hit_i] = 'hit_count: %d%s' % (cnt + 1, _eol(lines[hit_i]))
         else:
-            if len(t) < 2:
-                continue
-            strong.append(t)
-    return strong, boundary
+            new_keys.append('hit_count: %d' % (cnt + 1))
+        if last_i >= 0:
+            lines[last_i] = 'last_hit_at: %s%s' % (now, _eol(lines[last_i]))
+        else:
+            new_keys.append('last_hit_at: %s' % now)
+        if weak:
+            if low_i >= 0:
+                lines[low_i] = 'low_quality_hit_count: %d%s' % (low_cnt + 1, _eol(lines[low_i]))
+            else:
+                new_keys.append('low_quality_hit_count: %d' % (low_cnt + 1))
+        for k in reversed(new_keys):
+            lines.insert(end, k + _eol(lines[end - 1]))
+        out = ''.join(lines)
+        tmp = path + '.tmp'
+        with io.open(tmp, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(out)
+        os.replace(tmp, path)
+        with io.open(path, encoding='utf-8', newline='') as fh:
+            verify = fh.read()
+        return (len(re.findall(r'(?m)^hit_count:', verify)) == 1
+                and len(re.findall(r'(?m)^last_hit_at:', verify)) == 1
+                and len(re.findall(r'(?m)^low_quality_hit_count:', verify)) <= 1), 'verified'
+    except Exception as exc:
+        return False, repr(exc)[:80]
+
+
+def _eol(line):
+    """取该行原有行尾；无行尾（文件末行）返回空串。"""
+    m = re.search(r'(\r\n|\n|\r)$', line)
+    return m.group(1) if m else ''
 
 
 def emit(lines, event="PostToolUse"):
@@ -173,64 +160,70 @@ def emit(lines, event="PostToolUse"):
 
 
 def main():
-    try:
-        try:
-            raw = sys.stdin.buffer.read().decode("utf-8", errors="ignore")
-        except Exception:
-            raw = sys.stdin.read()
-        raw = raw.lstrip("\ufeff")
-        if not raw.strip():
-            return 0
-        data = json.loads(raw)
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
-    tool_input = data.get("tool_input", {}) or {}
+    tool_input = LC.tool_input_of(data)
     path = (
         tool_input.get("filePath")
         or tool_input.get("file_path")
         or tool_input.get("path")
         or ""
     )
-    if not path:
-        return 0
-    norm = os.path.abspath(path).replace("\\", "/").lower()
-    # 跳过记忆维护写，避免自噪声
-    if any(m in norm for m in SKIP_MARKERS):
+    if not path or _skip_path(path):
         return 0
 
-    index_path = resolve_index_path()
     content = tool_input.get("content") or tool_input.get("new_str") or ""
     # 只把文件名（含扩展名）纳入匹配，不拼完整路径：路径里的泛词会让该目录下
     # 任意写操作常驻误报。
-    hay = (os.path.basename(norm) + "\n" + content).lower()
+    hay = (os.path.basename(path).lower() + "\n" + content).lower()
 
-    triggers = load_triggers(index_path)
-    if not triggers:
-        return 0
-
-    hits = []
-    for err_id, keyword, desc in triggers:
-        strong, boundary = tokenize(keyword)
-        matched = None
-        for tok in strong:
-            if tok in hay:
-                matched = tok
-                break
-        if matched is None:
-            for tok in boundary:
-                if re.search(r"(?<![0-9a-z_])" + re.escape(tok) + r"(?![0-9a-z_])", hay):
+    # 双册召回：同一去重口径、每册独立预算（单一召回通道，禁拆分）
+    buckets = (("err", LC.err_index_path(), []),
+               ("suc", LC.success_index_path(), []))
+    for _kind, index_path, hits in buckets:
+        if not index_path or not os.path.isfile(index_path):
+            continue
+        for row_id, keyword, desc in LC.load_triggers(index_path):
+            strong, boundary = LC.tokenize(keyword)
+            matched, weak = None, False
+            for tok in strong:
+                if tok in hay:
                     matched = tok
                     break
-        if matched is not None:
-            # 索引存在缺描述列的行，提示时以触发词兜底，避免空标题
-            hits.append((matched, err_id, desc or keyword))
+            if matched is None:
+                for tok in boundary:
+                    if re.search(r"(?<![0-9a-z_])" + re.escape(tok) + r"(?![0-9a-z_])", hay):
+                        matched = tok
+                        weak = True     # 仅泛用短词命中＝低质命中嫌疑
+                        break
+            if matched is not None:
+                hits.append((matched, row_id, desc or keyword, weak))
 
-    # 命中多条时一并提示
-    if hits:
-        lines = ["[ERR-RECALL] 操作可能命中踩坑册触发词「%s」（%s：%s）。" % (t, e, d)
-                 for t, e, d in hits[:MAX_HITS]]
-        lines.append("建议 read_file 对应单条复核（Rules §20 #2 动手前必查，禁全量读 errors/）。")
+    # 记账：召回判定成立即记，先于展示预算截截（口径见模块文档字符串）
+    failed = []
+    for kind, _ip, hits in buckets:
+        for matched, row_id, _desc, weak in hits:
+            ok, why = _bump(kind, row_id, weak=weak)
+            if not ok:
+                failed.append('%s(%s)' % (row_id, why))
+
+    lines = []
+    if buckets[0][2]:
+        lines += ["[ERR-RECALL] 操作可能命中踩坑册触发词「%s」（%s：%s）。" % (t, e, d)
+                  for t, e, d, _w in buckets[0][2][:MAX_HITS]]
+        lines.append("建议 read_file 对应单条复核（踩坑记忆 #2 动手前必查，禁全量读 errors/）。")
+    if buckets[1][2]:
+        lines += ["[SUC-RECALL] 操作可能命中正样本册触发词「%s」（%s：%s）。" % (t, e, d)
+                  for t, e, d, _w in buckets[1][2][:MAX_HITS]]
+        lines.append("建议 read_file 对应单条复核，并按「命中即复核」验证：实际套用 ⇒ "
+                     "Recurrence-Count+1；失效 ⇒ 改 utility 并留痕（禁全量读 success/）。")
+    if failed:
+        lines.append(
+            "[ERR-RECALL-NOTE] 本次召回记账失败 %d 条（%s；hit_count 未递增）。"
+            % (len(failed), ",".join(failed[:5])))
+    if lines:
         emit(lines)
     return 0  # 非阻断
 

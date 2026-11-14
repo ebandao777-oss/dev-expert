@@ -20,6 +20,10 @@ import os
 import json
 import subprocess
 
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
+
 HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
 
 CODE_EXT = {".php", ".phtml", ".inc", ".php3", ".php5",
@@ -28,8 +32,8 @@ MAX_SHOW = 5         # 摘要中展示的上游文件数
 DEPTH = 2
 TIMEOUT = 15
 
-# 记忆根目录候选（按序探测）：`.ai-memory` 为本技能口径，`.codebuddy` 为兼容口径
-MEMORY_RELS = (".ai-memory", os.path.join(".codebuddy", "memory"))
+# 记忆根目录（技能约定：{PROJECT_ROOT}/.ai-memory）
+MEMORY_RELS = (".ai-memory",)
 # 图谱三件套
 GRAPH_FILES = ("graph.json", "meta.json", "symbols.json")
 # 项目根标记
@@ -60,17 +64,8 @@ def emit(lines, event="PostToolUse"):
 
 
 def read_event():
-    try:
-        raw = sys.stdin.buffer.read().decode("utf-8", errors="ignore")
-    except Exception:
-        return {}
-    raw = raw.lstrip("\ufeff")
-    if not raw.strip():
-        return {}
-    try:
-        return json.loads(raw)
-    except Exception:
-        return {}
+    payload, _err = LC.read_stdin_payload()
+    return payload if isinstance(payload, dict) else {}
 
 
 def _climb(start, markers):
@@ -111,19 +106,25 @@ def find_graph_dir(root):
     return None
 
 
-def find_graph_script(root):
-    """按序探测 build_graph.py：脚本同目录 → 技能 scripts/ → 项目 .codebuddy/{hooks,scripts}/。"""
-    cands = [
+def find_graph_script(root=None):
+    """按序探测 build_graph.py：环境变量 → 脚本同目录 → 技能 scripts/ → 项目内常见位置。
+
+    复制部署（`--copy-to-project`）后技能相对路径失效，故须补项目内候选；
+    显式通道 `BUILD_GRAPH_BIN` 供自定义安装位置。
+    """
+    cands = [os.environ.get("BUILD_GRAPH_BIN", "")]
+    cands += [
         os.path.join(HOOK_DIR, "build_graph.py"),
         os.path.abspath(os.path.join(HOOK_DIR, "..", "scripts", "build_graph.py")),
     ]
     if root:
         cands += [
-            os.path.join(root, ".codebuddy", "hooks", "build_graph.py"),
             os.path.join(root, ".codebuddy", "scripts", "build_graph.py"),
+            os.path.join(root, ".codebuddy", "hooks", "build_graph.py"),
+            os.path.join(root, "scripts", "build_graph.py"),
         ]
     for c in cands:
-        if os.path.isfile(c):
+        if c and os.path.isfile(c):
             return c
     return None
 
@@ -131,7 +132,7 @@ def find_graph_script(root):
 def main():
     _fix_stdout_encoding()
     data = read_event()
-    tool_input = data.get("tool_input") or {}
+    tool_input = LC.tool_input_of(data)
     path = (tool_input.get("filePath") or tool_input.get("file_path")
             or tool_input.get("path") or "")
     if not path:
@@ -184,7 +185,7 @@ def main():
     cyc = graph.get("cycle") or 0
     if cyc:
         lines.append("⚠ 该依赖闭包含 %d 个环（循环依赖，图谱已折叠）" % cyc)
-    lines.append("（图谱仅加速器：完整影响面须 grep 复核，见 Rules §14 G1/G2'/G3）")
+    lines.append("（图谱仅加速器：完整影响面须 grep 复核，见 依赖影响面门禁 G1/G2'/G3）")
     emit(lines)
     return 0
 

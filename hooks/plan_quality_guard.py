@@ -36,9 +36,12 @@
 """
 import sys
 import os
-import json
 import re
 import typing
+
+_HOOKS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HOOKS_DIR)
+import ledger_common as LC  # noqa: E402
 
 ALLOW_MARK = "hook-allow"
 # 逃生阀须独立成行（见 docstring）；代码/命令类 hook 仍用子串语义
@@ -153,12 +156,8 @@ def _has_allow_mark(text: str) -> bool:
 
 def main():
     _fix_stdout_encoding()
-    try:
-        raw = sys.stdin.read()
-        if not raw.strip():
-            return 0
-        data = typing.cast("dict[str, object]", json.loads(raw))
-    except Exception:
+    data, _err = LC.read_stdin_payload()
+    if not isinstance(data, dict):
         return 0
 
     parsed = data.get("tool_input")
@@ -173,7 +172,9 @@ def main():
         return 0
 
     parts = os.path.abspath(path).replace("\\", "/").split("/")
-    if "Plan" not in parts or not parts[-1].endswith("_plan.md"):
+    # 目录名大小写不敏感（与 plan_guard 的 isdir 判定、handoff 的 ("Plan","plan")
+    # 两形态容忍对齐；Windows 下目录名为 plan/ 时三处行为曾不一致）
+    if "plan" not in [p.lower() for p in parts] or not parts[-1].endswith("_plan.md"):
         return 0
 
     content = ""
@@ -199,7 +200,7 @@ def main():
         print("未达标项（内容密度 / 完成态兑现）：")
         for item in thin:
             print("  - " + item)
-    print("这三节对应「做什么 / 怎么做 / 怎么验」；只是存在而内容过薄时计划仍是空壳，规划门禁失去意义（对齐 Rules §13 十节骨架与规划自审）。")
+    print("这三节对应「做什么 / 怎么做 / 怎么验」；只是存在而内容过薄时计划仍是空壳，规划门禁失去意义（对齐 规划门禁 十节骨架与规划自审）。")
     print("本钩子只判「是否具体化」，不判推理对错；请补齐可执行内容后重试。")
     if advisory:
         print("另建议补齐（本次不阻断）：" + "、".join(advisory))
