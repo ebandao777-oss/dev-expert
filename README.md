@@ -23,8 +23,6 @@
  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
           佛祖保佑       永无BUG
 ```
-
-> 📌 Github 上吹得再牛的技能，没有实战写不出任何有用的东西。纸上谈兵的都是扯蛋……
 > 🚀 **第一次用？只看这段**：直接说你的目标（如"帮我给后台加个导出按钮"），路由、组合、验证它全包了；只有"报错 / 不确定能不能做"时才需要查 FAQ。
 
 > 📌 **TL;DR**
@@ -34,6 +32,30 @@
 > - **护栏**：hooks 是可选增强（备份 / lint / 安全）；红线（直拼 SQL、盲写库、跳过验证）踩了会被拦。
 > - **深入**：细节在 `references/*.md`，本文件只给入口与导航。
 > - **知识图谱**：`@project-knowledge-graph` 纯正则建依赖图、查询近零 token（见附录 A）；高级进阶功能，须按自身环境适配。
+
+> 版本：2.2.2（与 `SKILL.md` frontmatter 同源；变更见 `CHANGELOG.md`）
+> 一条命令验证文档与实现是否一致：`python scripts/selfcheck.py`
+
+## 从这里开始（三选一，30 秒决策）
+
+| 你现在的状态 | 路线 | 要做什么 | 做完怎么确认 |
+|---|---|---|---|
+| 只想先试试，不装任何东西 | **路线 1 只读用** | 直接说需求，见下方「3 分钟上手」 | 能正常回答即成功 |
+| 想让它自动备份 / 语法自检 / 安全拦截 | **路线 2 推荐接入**（约 2 分钟） | 见「一键初始化部署」Step 0–3 | `--json` 输出 `installed ≥ 1`，且改写文件生成 `.bak` |
+| 受管环境、无 Python，或 IDE 不能自动写配置 | **路线 3 手工接入** | 见「启用方式 B」 | `hooks.installed.json` 被 IDE 加载、无报错 |
+
+> 三条路线互不冲突：路线 1 永远可用；接入失败不影响技能核心，只少机械护栏。任一路线做完都建议过一遍「接入自检清单」。
+> 「设计要点 / 能力矩阵 / 三个 hooks 文件的关系 / 适配平台」属参考材料，首次接入不必读。
+
+**默认不生效的功能（需额外配置，别当成"装了就有"）**
+
+| 功能 | 默认状态 | 启用方式 | 未启用时的影响 |
+|---|---|---|---|
+| hooks 护栏（28 项） | 未接入（`init_deploy.py` 默认 dry-run） | 路线 2 三步，`--apply` 落地 | 无自动备份 / 语法自检 / 安全拦截，须手动执行 |
+| 项目知识图谱 | 未构建 | `python scripts/build_graph.py --root <项目>` | 影响面查询退化为 grep |
+| 步骤号引用校验 | 钩子未装时不触发 | 装 hooks，或手动 `python hooks/step_ref_check.py` | 改文档后可能出现悬空引用 |
+| 领域自进化 | 未启用 | `python scripts/domain_evolve.py --detect "<任务>"` | 未覆盖领域只做 `[DOMAIN-GAP]` 声明 |
+| 项目记忆（handoff） | 无历史文件时为空 | 首个任务自动建 `.ai-memory/` | 跨会话续做需重新交代背景 |
 
 ### ⚠️ 注意
 
@@ -81,6 +103,8 @@
 | 顺带做两件事 | "实现导出接口，顺带生成接口文档" | 代码生成 + 文档生成 |
 | 不知道功能叫啥 | "帮我看看这段代码安不安全" | 代码审查（描述目标即可，不必记名字） |
 
+> **任务简单时**：明说「只改这一处 / 轻量档」，会跳过重流程直接改；跨模块、涉库、批量替换才自动升级到完整门禁（判据见 `references/routing.md`「档位 → 最小执行集」）。
+
 ### 需求怎么说最省事
 
 万能公式：**目标 + 约束 + 验收**。越齐，追问越少。
@@ -106,6 +130,20 @@
 - 输入：`帮我做个微信小程序，WXML 分包 + setData 卡顿`
 - 技能路径：`--detect` → `VERDICT=GAP` → 打 `[DOMAIN-GAP: miniprogram]`
 - 产出：缺口声明（本领域无专项判据，以下用通用判据替代，可能与领域规范不符）+ 二选一（A 仅声明继续 / B 取证生成专项判据）
+
+**冷门场景 1：CMS 二开 + PHP8 兼容**
+
+- 输入：`这是帝国CMS 7.5 项目，后台加一个导出订单功能，PHP 8.2 环境，要鉴权`
+- 技能路径：`cms-development`（CMS 探测 + 插件边界）→ `php8-compat` 门禁 → 安全闸门（鉴权 + SQL 拼接）
+- 产出：方案（改哪些文件、表结构是否需要变更）→ 实现 → 门禁证据（`php -l` 全过、生成 SQL 实跑 EXPLAIN、`.bak` 备份路径）→ 收尾报告 5 字段
+- 判据：后台页真实可访问并导出成功；未通过 PHP8 兼容项则不得交付
+
+**冷门场景 2：跨会话续做**
+
+- 输入：`继续上次的任务，先恢复 handoff`
+- 技能路径：`project-memory-management` → Step 1.1 恢复历史记忆（`{PROJECT_ROOT}/.ai-memory/`，Metadata→Body→References，token 预算≈1000）
+- 产出：上次主线目标 + 执行位置 + 阻塞状态 → 从断点继续，不重跑已验证部分
+- 判据：续做动作能对上 `handoff.md` 里的未完成项；对不上就先校准再动手
 
 ### ⚠️ 上手前先扫一眼红线
 
@@ -228,6 +266,8 @@ python scripts/domain_evolve.py --check                               # 孤儿/�
 ## Hooks 自动守卫（可选，高级进阶；须按自身运行时适配）
 
 > **非开箱即用**：须按自身运行时部署 / 接入后才生效。共 28 个可选护栏钩子（PreToolUse 9 + PostToolUse 18 + PreCompact 1），跨 IDE 用**工具名并集匹配（matcher）**，接入后自动匹配。
+>
+> **目录口径**：`hooks/` 下共 **31 个 `.py`** ＝ 28 个注册钩子 + `install_hooks.py`（安装器）+ `ledger_common.py`（公共库）+ `step_ref_check.py`（步骤号校验器，供 `step_ref_guard` 调用）。「28」指注册数，不等于目录文件数。
 
 覆盖机械兜底项：备份、lint、PHP8 兼容、安全 / 脱敏、UTF-8、调试残留、`SELECT *`、压缩快照、规划拦截、受保护目录写前拦截、写入前综合检查、数据外发拦截、踩坑召回 / 查重、图谱影响面、日迹归档、步骤号引用一致性。
 
@@ -242,21 +282,23 @@ python scripts/domain_evolve.py --check                               # 孤儿/�
 | 5 | **防杀软自伤**——危险函数名 / 敏感词一律字符串拼接构造，并防「钩子被再次写入时自己拦自己」 | `precheck_on_write.py:31-32`、`secret_scan.py:13-15` |
 | 6 | **一套配置跨 IDE**——matcher 工具名并集（`write_to_file\|replace_in_file\|Write\|Edit`）；五路证据探测在用工具；幂等只追加不删除；对「技能安装目录 / 模板自身」两重拒写 | `scripts/hooks.json:2`、`scripts/init_deploy.py` |
 
+**静默降级（不主动提示，排障时按此核对）**：以下检查在依赖缺失 / 无可处理项时 `exit 0` 且不回显——`graph_impact`（图谱三件套缺失或无上游）、`step_ref_guard`（无悬空或校验器缺失）、`errors_recall_guard`（双册索引缺失）、`memory_prune`（无可归档或记忆根不可解析）、`errors_dup_guard`（索引缺失）；不阻断写入，排查入口见 `FAQ.md` 十五。
+
 ### 能力矩阵
 
 | 维度 | 覆盖规模 | 钩子 |
 | - | - | - |
 | 写前阻断 | 4 类内容级检查（PHP 语法 / 调试残留 / 安全组合 / 语言规范），命中 `exit 2` 拒写并回传理由 | `precheck_on_write` |
-| 回滚网 | 改写前自动 `.bak`，保留最近 10 版（`.bak` + `.bak.1`…`.bak.9`）；内容一致跳过、新文件不备份、8 类目录豁免、25 种扩展名生效（22 类扩展名 + 3 个点文件名） | `backup_on_write` |
+| 回滚网 | 改写前自动 `.bak`，保留最近 10 版（`.bak` + `.bak.1`…`.bak.9`）；内容一致跳过、新文件不备份、8 类目录豁免、25 种文件名生效（22 类扩展名含 `.htaccess` + 3 个额外点文件名） | `backup_on_write` |
 | 边界守卫 | 4 个受保护目录（`uploads` / `backup` / `vendor` / `node_modules`）拒写；核心目录改动前要求存在进行中的 `*_plan.md`（默认 7 核心目录 / 15 排除目录 / 9 扩展名，可 env 覆盖） | `guard_dirs`、`plan_guard` |
 | 语法自检 | 3 语言：PHP `php -l` / Java `javac`（白名单过滤）/ Python `compile()`（零产物） | `lint_on_write` |
 | 兼容扫描 | PHP 8.x 3 类（短标签 / 裸数组键 / `each`·`create_function`·`get_magic_quotes_gpc`，跳过全大写常量）；Java 10 个版本特性按目标版本判定，探测不到即静默 | `php8_compat`、`java_compat` |
-| 安全扫描 | PHP 5 规则 + Java 6 规则（原生反序列化 / 命令执行 / SQL 拼接 / XXE / 弱哈希加密 / 堆栈外泄） | `security_scan` |
+| 安全扫描 | PHP 5 规则 + Java 7 规则（原生反序列化 / 命令执行 / SQL 拼接 / XXE / 弱哈希 / 弱加密 / 堆栈外泄） | `security_scan` |
 | 数据外发拦截 | 写前检测「外发调用 **且** 敏感来源」组合，覆盖 PHP / Python / JS·TS / Java / Go / Shell | `egress_scan` |
-| SQL 注入 | 7 风险模式 × 13 种扩展名 × 5 语言；含 MySQL 高危关键字（`LOAD DATA` / `INTO OUTFILE` / `GRANT`）；4 类安全模式跳过 | `sql_injection_check` |
+| SQL 注入 | 7 风险模式 × 14 种扩展名 × 5 语言；含 MySQL 高危关键字（`LOAD DATA` / `INTO OUTFILE` / `GRANT`）；4 类 10 条安全模式跳过 | `sql_injection_check` |
 | CMS / 框架 | 37 条规则 = 18 条 CMS/框架 SQL 注入 + 7 条框架特有 + 12 条通用风险，覆盖 17 个生态（帝国 / 织梦 / Discuz / WordPress / PHPCMS / Drupal / Joomla / ThinkPHP / CI / Laravel / Yii / Symfony / Typecho / ZBlog / Emlog / PDO / mysqli） | `cms_risk_check` |
-| 脱敏 | 硬编码明文凭证（12 类凭证名变体）+ 日志 / 文件写入含敏感变量 | `secret_scan` |
-| 调试残留 | 4 语言族（PHP `var_dump`·`print_r`·`die`；JS·TS `console.log`；Java·Kotlin `System.out.print*`·`printStackTrace`；Laravel·Symfony `dd`·`dump`），17 种扩展名，跳过 `tests/` | `debug_residue` |
+| 脱敏 | 硬编码明文凭证（10 类凭证名变体）+ 日志 / 文件写入含敏感变量 | `secret_scan` |
+| 调试残留 | 4 语言族（PHP `var_dump`·`print_r`·`die`；JS·TS `console.log`；Java·Kotlin `System.out.print*`·`printStackTrace`；Laravel·Symfony `dd`·`dump`），18 种扩展名，跳过 `tests/` | `debug_residue` |
 | 依赖漏洞 | 7 生态（npm / yarn / pnpm · pip · composer · Go · Maven / Gradle · Ruby）依赖文件变更即提示对应 `audit` 命令 | `dep_scan` |
 | 学习闭环 | 双册召回（反册 `[ERR-RECALL]` / 正册 `[SUC-RECALL]`，每册预算 3）；反册按复发（RC≥3 + Tasks≥2 + 30 天）、正册按复用（hit_count≥3）给升格建议；非阻塞、不自动写文件（升格裁定归 Agent 自评） | `capture_learning`、`errors_recall_guard`（双册）、`errors_dup_guard`；`recurrence_promote`（手动 CLI，不接自动提醒） |
 | 图谱兜底 | 写代码后附上游 2 跳依赖摘要（≤5 文件 / 15s 超时）；三件套齐全才查、`--no-rebuild` 绝不重建、无上游则静默 | `graph_impact` |
@@ -264,7 +306,7 @@ python scripts/domain_evolve.py --check                               # 孤儿/�
 
 ### 三个 hooks 文件的关系（源 / 增量草案 / 安装产物）
 
-三者都在 **`scripts/`**（与唯一消费者 `scripts/init_deploy.py` 同目录）；`hooks/` 只放被注册的运行时钩子脚本。
+三者都在 **`scripts/`**（与唯一消费者 `scripts/init_deploy.py` 同目录）；`hooks/` 放运行时钩子脚本及其依赖（`ledger_common.py`、`step_ref_check.py`）和安装器 `install_hooks.py`，其余手动工具在 `scripts/`。
 
 | 文件 | 类别 | 作用 |
 | -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -272,22 +314,50 @@ python scripts/domain_evolve.py --check                               # 孤儿/�
 | `hooks.capture-draft.json` | 增量草案（源，可选） | 同一条 `capture_learning.py` + 额外一条 `UserPromptSubmit`（`--mode correction`，抓你的纠错句式）。因非所有 IDE 支持该事件名，**单列 opt-in** |
 | `hooks.installed.json` | 安装产物（自动生成，勿手改） | 占位符已替换为真实路径的可加载配置；每次 `--apply` 重写；`.gitignore` 已排除 |
 
-### 一键初始化部署
+### 一键初始化部署（路线 2：三条命令）
 
-**前置：Python ≥3.8**（本步骤与 hooks、图谱、步骤号校验的唯一运行时依赖）：
+> 路径只有一条：Step 1 预演 → Step 2 落地 → Step 3 验证。三步之外的都是参考材料。
+
+**Step 0 前置（Agent 自动探测，你无需操作）**：**Python ≥3.8**（本步骤与 hooks、图谱、步骤号校验的唯一运行时依赖）：
 
 - Agent 先**实际执行**探测 `py -3` → `python` → `python3`（用 `-c "import sys;print(sys.executable)"`，以识别 Windows Store 假别名），命中即作为 `PYTHON_BIN`。
 - 未检测到 → **先告知、经你同意后自动安装**（不静默）：Windows `winget install -e --id Python.Python.3.12 --scope user` / macOS `brew install python@3.12` / Debian·Ubuntu `sudo apt-get install -y python3` / RHEL·Fedora `sudo dnf install -y python3` / Alpine `sudo apk add python3`；装完自动复检。
 - 安装失败或你不装 → 跳过 hooks 部署与图谱，**技能核心不受影响**（对应检查回退正文手动执行）。
 
+**Step 1 预演（默认 dry-run，不写任何文件）**：
+
 ```bash
-python scripts/init_deploy.py                          # 第一步：只探测出计划（默认 dry-run，不写文件）
-python scripts/init_deploy.py --apply                  # 第二步：落地（写前 .bak；只追加不删除；同名冲突默认跳过）
+python scripts/init_deploy.py
+```
+
+看输出里的「工具 × 作用域」清单与 `*.py` 校验结果；缺脚本会直接报错且不写盘。
+
+**Step 2 落地**：
+
+```bash
+python scripts/init_deploy.py --apply
+```
+
+写前 `.bak`、只追加不删除、同名冲突默认跳过（`--allow-overwrite` 才替换）。
+
+**Step 3 验证（两项都过才算接入完成）**：
+
+```bash
+python scripts/init_deploy.py --json
+```
+
+① 目标工具的 `installed` ≥ 1，且 `skipped` 里没有「脚本缺失」；② 随便改写一个文件，确认生成 `.bak`（说明备份钩子已生效）。
+
+**Step 4 失败回退**：把配置旁的 `cfg.bak` 覆盖回原文件，或从 IDE hooks 配置里移除引用；脚本不删，随时可重装。
+
+**高级参数（首次不必看）**：
+
+```bash
 python scripts/init_deploy.py --scope both --apply     # 作用域 project（默认）/ user（⚠️ 影响所有项目）/ both
 python scripts/init_deploy.py --tools codebuddy,trae --apply
 python scripts/init_deploy.py --root D:/proj --apply --copy-to-project
 python scripts/init_deploy.py --root D:/proj --apply --copy-to-project --copy-rel .myide/hooks
-python scripts/init_deploy.py --json                   # 机器可读
+python scripts/init_deploy.py --events PreToolUse,PostToolUse --apply   # 运行时因未知事件名加载失败时裁剪
 ```
 
 **探测依据（五路证据任一命中即视为"在用"）**：`exe`（常见安装位置可执行文件）｜`cmd`（PATH 命令名）｜`data`（应用数据目录）｜`user_cfg`（用户级配置落点存在）｜`proj_cfg`（项目级配置落点存在）。内置工具：CodeBuddy CN、Trae（Trae CN）、Cursor、Claude Code、Windsurf；跨平台、不写死任何机器路径（全部经 `%VAR%` / `~` 展开）；工具未探测到 → 不写。
@@ -296,7 +366,9 @@ python scripts/init_deploy.py --json                   # 机器可读
 
 **安全保证**：默认 dry-run；`--apply` 才写；写前 `.bak`；只追加不删除；同名冲突默认跳过（`--allow-overwrite` 才替换）；`--scope user|both` 会提示「影响该用户所有项目」；项目根疑似技能安装目录、或目标配置与技能模板同文件时自动拒绝写入。未探测到任何工具时仍生成 `hooks.installed.json`，按方式 B 手动接入即可。
 
-**启用方式（任选其一）**：
+**仅当自动写入不可用时（路线 3 手工接入）**：
+
+Step 2 若因权限或 IDE 不支持而无法写入配置，按下面任一方式接；接完 Step 3 的验证照旧。
 
 - **方式 A（占位符替换，适用于支持变量替换的 IDE）**：把 `hooks.json` 接入运行时，设环境变量 `PYTHON_BIN`（解释器路径）与 `HOOKS_DIR`（hook 脚本目录，可指技能自带 `hooks/` 或你项目 `.codebuddy/hooks/`），加载时替换占位符。
 - **方式 B（安装器预处理，推荐跨平台）**：`python hooks/install_hooks.py`（可加 `--python-bin` / `--hooks-dir`，或设同名环境变量）生成 `hooks.installed.json`，直接接入；`--in-place` 原地覆盖（自动备份 `.bak`）。换机 / 换项目重跑即可。
@@ -304,6 +376,36 @@ python scripts/init_deploy.py --json                   # 机器可读
 > 平台落点声明集中在 `scripts/platforms.json`（探测器唯一数据源，缺失或非法时**拒绝启动**，退出码 2，不静默降级为空表）：记录各工具的探测路径 / hooks 配置落点 / skill 加载目录与命名约定 / 平台注册表，逐字段标可信度（`measured` / `documented` / `candidate` / `unknown`）。**它仅作声明，不自动安装 skill、不写任何平台注册表**。可用 `--platforms <路径>` 指定外部声明。
 
 > hooks 是护栏不是验证替代：动态 / 业务正确性（真实运行、端到端）仍须 Agent 显式产出证据；被拦即视为该防线未过，禁止绕过；运行时无 hooks 集成时回退正文手动执行。故障排查见 `FAQ.md` 十五。
+
+### 接入自检清单（勾完即完成）
+
+| # | 检查项 | 通过判据 | 不通过看哪 |
+|---|---|---|---|
+| 1 | Python 可用 | `python -V` ≥3.8，且不是 Windows Store 假别名 | `FAQ.md` 十五 |
+| 2 | 配置已写入 | `init_deploy.py --json` 中目标工具 `installed ≥ 1` | `FAQ.md` 十五；重跑 Step 1 看报错 |
+| 3 | 钩子生效 | 改写文件后生成 `.bak` | 同上；或移除引用后重跑 Step 2 |
+| 4 | 未误拦 | 正常写文件不被拒 | 按拒绝理由改正；确认误报可用 `hook-allow` 豁免 |
+| 5 | 文档与实现一致 | `python scripts/selfcheck.py` 输出 `docs=PASS version=PASS` | 按 `[FAIL]` 行提示修正 |
+
+> 接入是可选的：只走路线 1 也完全可用，只是少了自动备份与语法自检。
+
+### 自检（一条命令）
+
+```bash
+python scripts/selfcheck.py            # 汇总
+python scripts/selfcheck.py --verbose  # 附 28 条钩子明细
+```
+
+输出四段，任一段 `FAIL` 即说明文档与实现漂移：
+
+| 段 | 含义 | FAIL 时怎么办 |
+|---|---|---|
+| `docs` | 钩子数 / 子技能数 / references 数 与 README 声明比对 | 以 `scripts/hooks.json`、子技能表、`references/` 目录为真源，改文档 |
+| `version` | `SKILL.md` frontmatter 与 README/FAQ 版本行是否相等 | 三处改成同一版本号 |
+| `hooks` | 28 条注册脚本是否存在、语法可解析、依赖是否齐 | 缺脚本先补文件；语法错按行号修 |
+| `silent` | 依赖缺失时会静默放行的钩子数（设计原则，非缺陷） | 想知道具体是哪几项，加 `--verbose` |
+
+> 该脚本只读、不接入运行时；它把「静默失败」从隐式行为变成可列举清单，排障时先跑它。
 
 ### 适配平台（多 IDE）
 
@@ -343,7 +445,8 @@ python scripts/init_deploy.py --json                   # 机器可读
 - `SKILL.md` - 技能运行时指令（**薄入口**：七步骨架 Step 0–6 + 门禁索引 + 强制加载表；细则在 `references/`，按步强制加载）
 - `README.md` - 本文件，用户入口文档
 - `FAQ.md` - 常见问题、执行禁区、验证失败与边界外请求答疑
-- `hooks/` - 钩子脚本目录（高级功能，须按自身 IDE 适配）：28 个守卫钩子（备份/lint/计划质量守卫/命令卫生/测量口径提示/PHP8 与 Java 版本兼容/安全/数据外发拦截/脱敏/UTF-8/调试残留/`SELECT *`/依赖扫描/SQL注入/CMS风险/学习捕获/压缩快照/规划拦截/受保护目录拦截/写入前综合检查/踩坑召回（含命中自动记账）/踩坑查重/图谱影响面/日迹归档/步骤号引用一致性/**反样本册写侧硬拦**/**正样本册写侧硬拦**）+ `install_hooks.py` 安装器 + `ledger_common.py` 共享判据模块（记忆根/编号/索引解析/触发词/日期/引用验真/值域解析——值域真源＝`references/error-ledger.md` 表格，技能树内直接解析、部署态经 `ERR_CATEGORY_RULES` 覆写或降级留痕，**禁另放部署件**）+ `step_ref_check.py`（**钩子运行时依赖**：`step_ref_guard` 按同目录路径调用它做步骤号核对，故必须常驻 hooks/；亦可手动跑）。**hooks/ 只放运行时钩子脚本及其依赖**（手动工具一律在 scripts/）
+- `LICENSE.txt` - GPL-3.0-or-later 许可全文
+- `hooks/` - 钩子脚本目录（高级功能，须按自身 IDE 适配）：28 个守卫钩子（备份/lint/计划质量守卫/命令卫生/测量口径提示/PHP8 与 Java 版本兼容/安全/数据外发拦截/脱敏/UTF-8/调试残留/`SELECT *`/依赖扫描/SQL注入/CMS风险/学习捕获/压缩快照/规划拦截/受保护目录拦截/写入前综合检查/踩坑召回（含命中自动记账）/踩坑查重/图谱影响面/日迹归档/步骤号引用一致性/**反样本册写侧硬拦**/**正样本册写侧硬拦**）+ `install_hooks.py` 安装器 + `ledger_common.py` 共享判据模块（记忆根/编号/索引解析/触发词/日期/引用验真/值域解析——值域真源＝`references/error-ledger.md` 表格，技能树内直接解析、部署态经 `ERR_CATEGORY_RULES` 覆写或降级留痕，**禁另放部署件**）+ `step_ref_check.py`（**钩子运行时依赖**：`step_ref_guard` 按同目录路径调用它做步骤号核对，故必须常驻 hooks/；亦可手动跑）。**hooks/ 放运行时钩子脚本及其依赖，外加安装器 `install_hooks.py`；其余手动工具在 `scripts/`**
 - `scripts/ledger_judge.py` - 治理判据**单一实现**（升格/归档/退役/反哺/计划状态阈值与候选判据＋四类处置出口识别）：原语全走 `hooks/ledger_common.py`，被 `recurrence_promote.py` 与 `metrics_report.py` 共用（禁在消费方另写判据——ERR-226 族）
 - `scripts/metrics_report.py` - 结果指标只读聚合（手动跑）：M1 计划收敛率 / M2 ERR 复发率 / M3·M5 字段完整率 / M4 消费覆盖率 / M6 兜底类占比 / M7 最大桶占比 / M9 归档可迁 / M9-SUC 退役候选 / M10 跨册反哺 / R1·R1-SUC 升格候选；每项同报分母样本，候选型指标全带处置出口（消音计数可见）；**仅用于定位瓶颈，禁用于个人绩效**；裁定归 Agent 自评
 - `scripts/err_slim_eval.py` - 索引摘要截断定档评估（手动跑）：跑 `err_index_gen.py --summary-limit` 多档对比「压缩率 vs 召回损失」（观测词默认从基线关键词列自动派生），定档前必跑、结论由人下
@@ -361,7 +464,7 @@ python scripts/init_deploy.py --json                   # 机器可读
 - `references/routing.md` - 路由层：子技能索引 / 领域路由表 / 优先级矩阵 / 互斥 / 协同顺序（20 条）/ 专项映射 / 意图三分法 / Wayfinder / 加载经济与执行集（**档位 → 最小执行集**单一定义源 / 单轮 ≤3 上限 / **兜底路由**）
 - `references/agent-reasoning-patterns.md` - 推理与工具行为协议（按需加载）：16 条模式 + 思维链五段式骨架 + Method 四步硬序 + 推理侧重校准 + 思维链强度分档（档位名：轻量 / 常规 / 复杂 / 大项目，判据见 `routing.md`）+ 高阶思维模式（含防套路化 / 链内纠偏留痕 / 二阶效应枚举 / 失败模式分档 / 歧义清单 / 未知清单）+ 验证自检（元验证，9 条）
 - `references/delivery-assurance.md` - 交付保障：执行率自检（27 条，含覆盖完整性收口 / 真人功能验证 / 迁移完整性 / 防作弊 / 信心门控 / 推理外化 / 报告口径 / 产物与探针卫生 / 完成权双状态 / 任务分类 / 状态四态）/ 信心门控 / 抗合理化 / 收尾报告（5 字段模板＋量化强制）/ 任务分类（主线/支线/元任务）/ 状态四态 / 未验证项披露 / 确认超时 / Graceful Abort
-- `references/execution-safety.md` - 执行安全：规划门禁（三池 10+13＋规划自审＋方案成形自检）/ 审计修复分离 / 阶段3出口 GATE-CHECK / 失败计数与升级（失败签名口径 / 归因先行 / 换框三轴）/ 解题方法论（14 类打法）/ 外部检索六律 / 批量修改 7 防线（脚本落点判据）/ 质量与安全清单（技术债禁令 / 性能禁则 / 注释极简）/ 防 AI 通病五戒 / 架构一致性铁律（含 DDL 自愈表登记）/ 覆盖完整性枚举 / 配对契约核验 / 移除停用存在性锁 / 审查三问 / 回归基线 / 回滚决策 / 真人功能验证硬约束 / 门禁资产只读 / 保护型守卫作用范围 / 动作决策轴 / 边界判定正反例
+- `references/execution-safety.md` - 执行安全：规划门禁（三池 10+13＋规划自审＋方案成形自检）/ 审计修复分离 / 阶段3出口 GATE-CHECK / 失败计数与升级（失败签名口径 / 归因先行 / 换框三轴）/ 解题方法论（15 类打法）/ 外部检索六律 / 批量修改 7 防线（脚本落点判据）/ 质量与安全清单（技术债禁令 / 性能禁则 / 注释极简）/ 防 AI 通病五戒 / 架构一致性铁律（含 DDL 自愈表登记）/ 覆盖完整性枚举 / 配对契约核验 / 移除停用存在性锁 / 审查三问 / 回归基线 / 回滚决策 / 真人功能验证硬约束 / 门禁资产只读 / 保护型守卫作用范围 / 动作决策轴 / 边界判定正反例
 - `references/mysql-database.md` - MySQL 专项（含「SQL 动态构建验证铁律」）
 - `references/error-ledger.md` - 正反手册（反样本册 errors/ ＋ 正样本册 success/：索引与单条模板、形态正反对照、确定性检索、新坑即录（成果门槛一票否决）、命中即复核、归档评审、升格裁定（Agent 自评 + 处置出口）、跨册反哺）
 - `references/style-alignment.md` - 风格对齐（二开前强制取样原项目、产出风格基线逐行对齐）
@@ -381,8 +484,9 @@ python scripts/init_deploy.py --json                   # 机器可读
 ## 维护
 
 - **体量**：按需 reference 不设行数 / 字符硬上限（按需加载、单次 ≤3、分节取用）；400 行仅为提示性参考，不作拆分或判缺陷的触发条件。`SKILL.md` ≤8000 字符（平台硬线，超出即静默截断）。
-- **自检命令**：`python hooks/step_ref_check.py`（步骤号引用一致性，退出码 0=匹配 / 1=发现不匹配 / 3=校验器自身错误）；`python scripts/init_deploy.py`（脚本完整性，dry-run）。
-- **质量自评基线（9 维，本包自定判据）**：当前 93/100；扣分项＝部分 reference 未声明异常路径、`allowed-tools` 字段有效性待对照规范、`version` / `author` 未收进 `metadata`。分数仅用于本包纵向对比（单变量迭代：涨分保留、平/跌回滚），不可与其他项目横向比较。
+- **自检命令**：`python hooks/step_ref_check.py`（步骤号引用一致性，退出码 0=匹配 / 1=发现不匹配 / 3=校验器自身错误）；`python scripts/init_deploy.py`（脚本完整性，dry-run）；`python scripts/domain_evolve.py --check`（md / 子技能 / 专项计数，PASS 才算口径一致）。
+- **版本口径**：包版本唯一源＝`SKILL.md` frontmatter `version`；**正文不复制版本号**（复制出来的快照必然过期，需要时现读 frontmatter 或看 `CHANGELOG.md` 最新条目）。`scripts/build_graph.py` 的 `tool_version`、`scripts/platforms.json` 的 `schema_version`、reference 内 `version: 0.1-provisional` 分别是**工具版本 / 格式版本 / 单文件版本**，不随包版本同步，禁据此判定包版本冲突。
+- **质量自评基线（9 维，本包自定判据）**：2026-11-20 快照 93/100（时点值，重评须同时更新日期）；扣分项＝部分 reference 未声明异常路径、`allowed-tools` 字段有效性待对照规范、frontmatter 未用 `metadata` 包裹（顶层 `version` / `author` 已声明，属格式偏好非版本冲突）。分数仅用于本包纵向对比（单变量迭代：涨分保留、平/跌回滚），不可与其他项目横向比较。
 
 ## 附录 A：知识图谱 token 消耗对比
 
@@ -399,8 +503,8 @@ python scripts/init_deploy.py --json                   # 机器可读
 **为何能省**：把「代码 → 依赖」的抽取放在 LLM 之外（纯正则静态抽取，LSP 仅探测可用性、不参与抽取），LLM 只消费精简后的依赖拓扑 JSON。构建阶段 token≈0、查询阶段不重读源码；单次节省约 70%–95%，跨会话累积更显著。详见 `references/project-knowledge-graph.md`。
 ## 授权协议与义务（GPL-3.0-or-later）
 
-本技能整体以 **GNU GPL v3 或更高版本**（SPDX: `GPL-3.0-or-later`）授权，版权归 **智慧&半岛-www.52yuer.cn** 所有。完整许可证文本：<https://www.gnu.org/licenses/gpl-3.0.txt>（本包未附全文，正式分发时宜附带）。
-
+本技能整体以 **GNU GPL v3 或更高版本**（SPDX: `GPL-3.0-or-later`）授权，版权归 **智慧&半岛-www.52yuer.cn** 所有。完整许可证文本见 `LICENSE.txt`；亦可在 <https://www.gnu.org/licenses/gpl-3.0.txt> 获取。
+> ⚠️ 仅限个人使用，禁止以任何理由无限分发 技能商城上架 禁止转发为付费技能！给自己留点脸！
 **复制 / 分发 / 修改本技能（SKILL.md / references / hooks / scripts 全部内容）时的义务**：
 
 | # | 义务 | 依据 |
