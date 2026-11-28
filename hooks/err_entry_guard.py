@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse: 反样本册（errors/）写入守卫（L1 治本——把约束前移到写入侧）。
 
 校验（命中任一即 exit 2 拒绝，理由经 stdout 回传）：
@@ -11,6 +15,9 @@
   新建条目的编号不得已被占用（索引 ∪ 磁盘并集）。
 - 写册索引（`error_index.md`/`errors_index.md`）：**拒绝**（索引为
   `scripts/err_index_gen.py` 生成物），提示重跑生成器。
+- **值域校验（type/category/quality/utility）与决策失败型三栏：新建全检，编辑只检本次
+  片段写到的键**——否则按早期口径录入的存量条目（如 `category: 其他` 无括注）连改正文
+  都会被拒，与「字段完整性仅对新建强制」同一治本口径。
 
 路径判别经 `ledger_common.ledger_target`（技能自有约定，禁硬编码任何项目目录）。
 判据（值域/日期/触发词/编号）全部经 `ledger_common` 单源，禁在本文件另写正则
@@ -119,6 +126,7 @@ def main():
     content = _field(payload, CONTENT_KEYS)
     if not path or not content:
         sys.exit(0)
+    frag = content                            # 片段/全文原文（值域校验的「是否触及」判据）
     content = _merged_content(path, content, payload)
 
     kind = LC.ledger_target(path)
@@ -150,6 +158,15 @@ def main():
         if fm is None:
             errs.append("缺 YAML front-matter（新建与编辑均须有）")
     if fm is not None:
+        def _touched(key):
+            """本次写入是否触及该字段：新建恒真；编辑只认片段里写到的键。
+
+            存量条目可能是按早期口径录的（如 `category: 其他` 无括注），对编辑也强制
+            值域会把它们**永久锁死**——与「字段完整性仅对新建强制」同一治本口径。
+            """
+            return is_new or bool(re.search(
+                r'(?m)^\s*(?:[>\-*]\s*)?' + re.escape(key) + r'\s*[:：]', frag))
+
         if is_new:
             for k in FM_KEYS_NEW:
                 if not fm.get(k):
@@ -163,10 +180,10 @@ def main():
                             "（须含函数名/文件路径/后缀等真实会出现的字面词）"
                             % (fm.get('keywords', '')[:60],))
         t = fm.get("type", "")
-        if t and t not in VALID_TYPES:
+        if t and _touched("type") and t not in VALID_TYPES:
             errs.append("type 取值非法: %s（须为 事实型 或 决策失败型）" % t)
         cat_raw = fm.get("category", "")
-        if cat_raw:
+        if cat_raw and _touched("category"):
             cats = LC.load_categories()
             if not cats:
                 sys.stderr.write("[ERR-ENTRY] category 值域不可用（域值表缺失），本次未校验（判据失效）\n")
@@ -186,7 +203,7 @@ def main():
             if not _v:
                 _m = re.search(r'(?:^|\n)\s*(?:[>\-*]\s*)?' + _key + r'\s*[:：]\s*([^\n]+)', content)
                 _v = _m.group(1).strip() if _m else ""
-            if _v and LC.strip_paren(_v) not in _vals:
+            if _v and _touched(_key) and LC.strip_paren(_v) not in _vals:
                 errs.append("%s 取值非法: %s（须为 %s 之一；来源/限定语请放括注内）"
                             % (_key, LC.strip_paren(_v), "/".join(_vals)))
         if is_new:
@@ -205,7 +222,7 @@ def main():
                     errs.append(
                         "%s 形态不规范（实测形态=%s）: 须写行内式 `- %s: YYYY-MM-DD`"
                         % (_tag, _d["form"] or "?", _tag))
-        if t == "决策失败型":
+        if t == "决策失败型" and (is_new or "决策失败型" in frag):
             miss = [x for x in THREE_FIELDS if x not in content]
             if miss:
                 errs.append("决策失败型缺三栏: %s" % "/".join(miss))

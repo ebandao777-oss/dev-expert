@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PostToolUse hook (GLOBAL): 测量口径提示——命令跑完后，对「不可靠的量化口径」发提醒。
 
 背景：本包错误册记录了两类**测量口径**导致的错误结论：

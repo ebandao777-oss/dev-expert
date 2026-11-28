@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PostToolUse hook (GLOBAL): SQL 注入风险检查。
 
 检测修改文件中的 SQL 注入风险模式，覆盖 PHP / Python / JS / Java / Go：

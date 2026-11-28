@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """领域自进化工具（dev-expert）
 
 接到未被任何子技能覆盖的领域（小程序 / 移动 App 等）时，按技能既有范式

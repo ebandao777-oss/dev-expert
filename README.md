@@ -33,7 +33,7 @@
 > - **深入**：细节在 `references/*.md`，本文件只给入口与导航。
 > - **知识图谱**：`@project-knowledge-graph` 纯正则建依赖图、查询近零 token（见附录 A）；高级进阶功能，须按自身环境适配。
 
-> 版本：2.2.2（与 `SKILL.md` frontmatter 同源；变更见 `CHANGELOG.md`）
+> 版本：2.2.6（与 `SKILL.md` frontmatter 同源；变更见 `CHANGELOG.md`）
 > 一条命令验证文档与实现是否一致：`python scripts/selfcheck.py`
 
 ## 从这里开始（三选一，30 秒决策）
@@ -377,6 +377,8 @@ Step 2 若因权限或 IDE 不支持而无法写入配置，按下面任一方�
 
 > hooks 是护栏不是验证替代：动态 / 业务正确性（真实运行、端到端）仍须 Agent 显式产出证据；被拦即视为该防线未过，禁止绕过；运行时无 hooks 集成时回退正文手动执行。故障排查见 `FAQ.md` 十五。
 
+> 各编程工具的工具名并不统一，建议使用hook功能时单独针对自身使用的AI工具自行适配。
+
 ### 接入自检清单（勾完即完成）
 
 | # | 检查项 | 通过判据 | 不通过看哪 |
@@ -396,7 +398,7 @@ python scripts/selfcheck.py            # 汇总
 python scripts/selfcheck.py --verbose  # 附 28 条钩子明细
 ```
 
-输出四段，任一段 `FAIL` 即说明文档与实现漂移：
+按段输出（`docs` / `version` / `hooks` / `silent` / `probe` / `contract`），任一段 `FAIL` 即说明文档与实现漂移：
 
 | 段 | 含义 | FAIL 时怎么办 |
 |---|---|---|
@@ -404,6 +406,8 @@ python scripts/selfcheck.py --verbose  # 附 28 条钩子明细
 | `version` | `SKILL.md` frontmatter 与 README/FAQ 版本行是否相等 | 三处改成同一版本号 |
 | `hooks` | 28 条注册脚本是否存在、语法可解析、依赖是否齐 | 缺脚本先补文件；语法错按行号修 |
 | `silent` | 依赖缺失时会静默放行的钩子数（设计原则，非缺陷） | 想知道具体是哪几项，加 `--verbose` |
+| `probe` | 用临时样本验证「装了是否真生效」（PASS/n/m；`--no-probe` 可跳） | 命中数不符 ⇒ 对应钩子被静默放过，查该脚本判定 |
+| `contract` | 出站 JSON 契约（`hookSpecificOutput.additionalContext`）自检 | 契约不符 ⇒ 告警不会送达 Agent，先修输出通道 |
 
 > 该脚本只读、不接入运行时；它把「静默失败」从隐式行为变成可列举清单，排障时先跑它。
 
@@ -420,12 +424,13 @@ python scripts/selfcheck.py --verbose  # 附 28 条钩子明细
 | **WorkBuddy** | `write_to_file` / `replace_in_file` | ✅ 已覆盖 | 实测 `~/.workbuddy/settings.json`（含 hooks 键） |
 | **Claude Code** | `Write` / `Edit` / `Bash` / `UserPromptSubmit` | ✅ 已覆盖 | 事件最全；`UserPromptSubmit` 可选 |
 | **Codex / Gemini CLI / OpenClaw** | `Bash` / 命令类 | ✅ 已覆盖 | 命令类家族 |
+| **Windows PowerShell 家族** | `PowerShell` / `powershell` | ✅ 已覆盖 | 命令类工具名为 `PowerShell` 的宿主（如 CodeBuddy Windows）；命令侧 4 个守卫（`cmd_hygiene_guard` / `capture_learning` / `step_ref_guard` / `measure_advisor`）靠该名触发 |
 | **Cline / Roo Code** | `write_to_file` / `replace_in_file` | ⚠️ 仅工具名同族 | 寄生 VS Code；实测无文件式 hooks 落点（配置在扩展 `globalState.json`），需手工接入或不适用 |
 | **Windsurf** | `write_file` / `edit_file` | ⚠️ 需追加 | 在 matcher 补 `write_file \| edit_file` |
 | **Zed / Continue** | 视配置 / 扩展 | ⚠️ 待确认 | 确认工具名后追加 |
 | **Aider** | CLI 自有机制 | ❌ 不适用 | 走自带 hook / 包装层，不在 matcher 范围 |
 
-**追加未列出的平台**：编辑 `hooks.json` 每个 matcher 字符串，用 `|` 并入新工具名（例如加上 `MultiEdit`、`save_file`）。**额外名称不匹配时无害**，可放心并集；改完重跑安装器即可。
+**追加未列出的平台**：编辑 `hooks.json` 每个 matcher 字符串，用 `|` 并入新工具名（例如加上 `MultiEdit`、`save_file`、`PowerShell`）。**额外名称不匹配时无害**，可放心并集；改完重跑安装器即可。
 
 **事件键裁剪**：若运行时因未知事件名导致整份配置加载失败，用 `python scripts/init_deploy.py --events PreToolUse,PostToolUse --apply` 只保留受支持事件；**默认全量不裁剪**（本技能模板只注册 `PreToolUse` / `PostToolUse` / `PreCompact`；其余平台事件清单未逐一查证）。
 
@@ -517,4 +522,4 @@ python scripts/selfcheck.py --verbose  # 附 28 条钩子明细
 
 > ⚠️ 义务声明无法技术强制——它的作用是把义务**随包传播**（抄走全包即抄走义务）并构成授权依据。**删除版权 / 署名 = 违反 GPL §5 = 失去授权**，此后的分发构成侵权。本节为工程合规摘要，**非法律意见**。
 
-> ⚠️ 本技全开源，只为治理国模下的智能体编程不稳定行为，从未发布过任何 付费和加强版 变体技能，各技能商城里所有付费/分发 皆为第三方个人行为，保留所有擅自去除授权行为的追讨权益。
+> 本技全开源，专为治理中低端模型下的智能体编程漂移不稳定行为，始其可以实现稳定输出，从未发布过任何 付费 加强版 变体技能，各技能商城里所有 付费 分发 变异体技能 皆为第三方个人行为，保留对所有擅自去除版权行为的发布者追讨权益。

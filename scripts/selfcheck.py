@@ -1,3 +1,7 @@
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """dev-expert 包自检：文档计数 / 版本一致性 / 钩子可用性 / 静默放行点 / 探针命中。
 
 只读（探针仅在系统临时目录建文件），不写项目文件，不接入运行时钩子。

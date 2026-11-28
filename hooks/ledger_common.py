@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """正反两册**共享判据模块**（单一实现；hooks 与 scripts 共用，禁在消费方复制第二份）。
 
 收敛来源（技能侧原有三处分散实现，ERR-226 族——同一判据两份实现必随演进漂移）：

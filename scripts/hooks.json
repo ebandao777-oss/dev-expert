@@ -63,7 +63,7 @@
         ]
       },
       {
-        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal",
+        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal|PowerShell|powershell",
         "hooks": [
           {
             "type": "command",
@@ -205,7 +205,7 @@
         ]
       },
       {
-        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal",
+        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal|PowerShell|powershell",
         "hooks": [
           {
             "type": "command",
@@ -255,7 +255,7 @@
         ]
       },
       {
-        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal",
+        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal|PowerShell|powershell",
         "hooks": [
           {
             "type": "command",
@@ -265,7 +265,7 @@
         ]
       },
       {
-        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal",
+        "matcher": "write_to_file|replace_in_file|Write|Edit|Bash|execute_command|run_command|run_in_terminal|terminal|PowerShell|powershell",
         "hooks": [
           {
             "type": "command",

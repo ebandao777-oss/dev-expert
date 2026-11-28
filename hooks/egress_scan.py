@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse hook (GLOBAL): 写入前检测「数据外发」组合（外发调用 + 敏感来源同现）。
 
 背景：PostToolUse 的 stdout 不回传 Agent，只有 PreToolUse 的 exit 2 会把拒绝理由

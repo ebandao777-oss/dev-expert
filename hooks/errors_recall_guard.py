@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PostToolUse hook (GLOBAL, 非阻断): 写码前自动提示双册命中 + 命中自动记账。
 
 - 反样本册 `error_index.md` → [ERR-RECALL]；正样本册 `success_index.md` → [SUC-RECALL]。
@@ -174,7 +178,10 @@ def main():
     if not path or _skip_path(path):
         return 0
 
-    content = tool_input.get("content") or tool_input.get("new_str") or ""
+    # 键名并集：Edit 类宿主给 `new_string`，只认 new_str 会取空 → 召回静默失效
+    content = (tool_input.get("content") or tool_input.get("new_string")
+               or tool_input.get("new_str") or tool_input.get("text")
+               or tool_input.get("newText") or tool_input.get("fileText") or "")
     # 只把文件名（含扩展名）纳入匹配，不拼完整路径：路径里的泛词会让该目录下
     # 任意写操作常驻误报。
     hay = (os.path.basename(path).lower() + "\n" + content).lower()

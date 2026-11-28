@@ -1,7 +1,7 @@
 ---
 name: dev-expert
 description: 编程专家.Skill P8级编程助手,完整闭环式 全栈编程专家：Java/Php网站/小程序/软件项目、API设计、Bug诊断、代码生成、代码审查、重构、测试用例、性能基准、技术选型、文档生成、任务拆解、Spec驱动、Karpathy规范、CMS二次开发、前端设计、MySQL/Mariadb、项目知识图谱，以及工程纪律层（根因调试硬闭环、阶段导航、事故复盘/SLO、威胁建模/供应链安全、生产就绪/渐进式发布、AI编码治理、面向Agent代码可读性、LLM应用安全）。支持 @标识 显式调用跳过路由。
-version: "2.2.2"
+version: "2.2.6"
 author: "智慧&半岛-www.52yuer.cn"
 license: GPL-3.0-or-later
 allowed-tools: [Read, Grep, Glob, Bash, Edit, Write, Task, WebSearch]
@@ -54,7 +54,7 @@ allowed-tools: [Read, Grep, Glob, Bash, Edit, Write, Task, WebSearch]
 **SELF-AUDIT**：轻量档免表检（一行收尾：完成度/产出/待办）；常规档精简（E2E 下限/安全/构建/回退/未验证披露）；复杂/大项目档按「执行率自检」逐项打勾（含覆盖完整性/真人验证/迁移完整性/完成权双状态），任一 ❌ 回退修复→重走 Step 4，≤3 轮｜**步骤号校验**：改过 reference 章节号/跨文件引用→`python hooks/step_ref_check.py`｜输出 **变更摘要**+**验证证据**+**已知限制/剩余风险**+**收尾报告**（5 字段：任务/完成情况/关键决策/验证证据/待办＋量化串 `(已验证主线数/总主线数)×100%`；无主线 `主线:N/A（元任务）`；部分失败在「待办」追加明细；禁自由格式）｜**任务分类**：仅用户核心交付物计入主线，支线标 `[优化]`/`[治理]`/`[扩展]` 不入量化串｜**PRR 门禁**：命中 `production-readiness` 过六维，阻断项不得发布；发布走渐进式，回滚未就绪不得发布｜中止走「Graceful Abort」｜**裸拒绝**（只说不做、不给替代）按未完成处理。
 
 ## Step 6 复盘沉淀
-**档位剪裁**：轻量档免；常规档仅 `daily.md` 一行；复杂/大项目档强制。`project-memory-management` 四类复盘（①-④）：① Session Summary ② Decision Record（含撤销条件）③ Convention Capture ④ 已知问题清单——每条指得到可回查对象（实测证据/命令输出/文件:行号/记忆 ID），指不到即空沉淀须补或删。随后继续：⑤ 记忆维护 ⑥ 术语漂移入 Glossary。⑦ **行动项闭环（P1）**：线上影响/返工/回滚/阻塞→补行动项子表（负责人/截止/关闭判据），未关闭不得标「已完成」。⑧ **判断回溯录**（`error-ledger.md`）：新坑且排查 ≥40 分钟记 ERR-ID+根因/修复/防范+「错判点/正确判据/盲区」+更新索引；诊断/审查/重构 session 先查索引做模式匹配。⑨ 命中 `incident-review`→时间线→影响→根因→行动项闭环。⑩ **阶段导航**（`dev-navigation.md`）只指路不代跑。⑪ **交接检查点**：`handoff.md` 五字段：`已完成项(带验证证据)`/`相关文件`/`未完成项(下一步)`/`阻塞项`/`目标对齐`（单源：`task-decomposition-and-execution.md`「长任务执行可靠性（L0）」；Wave 级高频续做可用四字段精简版：已完成项/相关文件/未完成项/阻塞项，省略目标对齐；跨会话/换机用九字段完整版）。
+**档位剪裁**：轻量档免；常规档仅 `daily.md` 一行；复杂/大项目档强制。`project-memory-management` 四类复盘（①-④）：① Session Summary ② Decision Record（含撤销条件）③ Convention Capture ④ 已知问题清单——每条指得到可回查对象（实测证据/命令输出/文件:行号/记忆 ID），指不到即空沉淀须补或删。随后继续：⑤ 记忆维护 ⑥ 术语漂移入 Glossary。⑦ **行动项闭环（P1）**：线上影响/返工/回滚/阻塞→补行动项子表（负责人/截止/关闭判据），未关闭不得标「已完成」。⑧ **判断回溯录**（`error-ledger.md`）：达其门槛记 ERR-ID+根因/修复/防范+「错判点/正确判据/盲区」+更新索引；诊断/审查/重构 session 先查索引做模式匹配。⑨ 命中 `incident-review`→时间线→影响→根因→行动项闭环。⑩ **阶段导航**（`dev-navigation.md`）只指路不代跑。⑪ **交接检查点**：`handoff.md` 五字段：`已完成项(带验证证据)`/`相关文件`/`未完成项(下一步)`/`阻塞项`/`目标对齐`（单源：`task-decomposition-and-execution.md`「长任务执行可靠性（L0）」；Wave 级高频续做可用四字段精简版：已完成项/相关文件/未完成项/阻塞项，省略目标对齐；跨会话/换机用九字段完整版）。
 
 ## 通用协议
 - **非 Git 文件操作安全协议**：改前必读/最小局部 diff/验证失败不交付 → 见 `execution-safety.md`「非 Git 文件操作安全协议」。

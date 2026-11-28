@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PostToolUse hook: 国内常用 CMS（帝国/织梦/Discuz/WordPress/PHPCMS）高危风险检测。
 
 检测 5 类风险：
@@ -430,9 +434,14 @@ def main():
 
     try:
         with open(path, encoding="utf-8", errors="ignore") as f:
-            lines = f.readlines()
+            text = f.read()
     except OSError:
         return 0
+
+    # 块注释剥离走 ledger_common 单源（与 precheck / sql_injection_check / select_star
+    # 同口径）：旧实现只按行首 `/*`、`*` 跳行，`/* ... */` 中间不以 `*` 开头的行会被当
+    # 真实代码 ⇒ 注释掉的示例（如 `include($_GET['page'])`）误报 CMS 高危。
+    scan_lines = LC.strip_block_comments(text)
 
     # 中间变量污点追踪：收集被赋值为用户输入的变量，用于跨行 LFI 检测
     #   $page = $_GET['page']; include($page);
@@ -443,13 +452,13 @@ def main():
         re.IGNORECASE,
     )
     tainted_vars = set()
-    for line in lines:
+    for _i, line in scan_lines:
         for m in taint_assign_re.finditer(line):
             tainted_vars.add(m.group(1))
 
     hits = []
-    for i, line in enumerate(lines, 1):
-        # 跳过注释行
+    for i, line in scan_lines:
+        # 跳过注释行（块注释已由单源剥除，这里只处理单行注释与残留 *)
         stripped = line.strip()
         if stripped.startswith("//") or stripped.startswith("#"):
             continue
@@ -472,7 +481,7 @@ def main():
             r"\$(" + "|".join(re.escape(v) for v in sorted(tainted_vars, key=len, reverse=True)) + r")\b",
             re.IGNORECASE,
         )
-        for i, line in enumerate(lines, 1):
+        for i, line in scan_lines:
             stripped = line.strip()
             if stripped.startswith("//") or stripped.startswith("#"):
                 continue

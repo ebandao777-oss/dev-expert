@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse hook (GLOBAL): 写入 Plan/*_plan.md 时断言「推理链外化」核心节齐备**且内容达标**。
 
 背景：`plan_guard.py` 只保证「改动核心目录前存在进行中 plan」，不检查 plan 本身是否
@@ -22,6 +26,9 @@
   `## 风险点` / `## 决策记录`。
 
 适用范围：仅 `Plan/*_plan.md`。`_audit_logic.md`、`*_spec.md` 与其它任何文件一律放行。
+**片段写（`Edit`/`replace_in_file`）按「合并后全文」判定**（`old_string` 可定位则替换，
+否则取磁盘当前内容）——直接拿片段当全文会把勾选步骤、改一行正文判成「缺核心节」；
+且片段写只在「把合规 plan 改坏」时阻断，存量本就不达标的 plan 不因一次编辑被锁死。
 
 逃生阀与失败放行（对齐本包「绝不误阻断」原则）：
 1. 目标非 `Plan/*_plan.md` → 放行；2. 内容中**独立一行**的 hook-allow → 放行；
@@ -154,6 +161,71 @@ def _has_allow_mark(text: str) -> bool:
     return any(ALLOW_LINE.match(l) for l in text.splitlines())
 
 
+def _read_text(path: str) -> str:
+    """读取目标文件全文；不可读返回空串（由调用方按「无存量」处理）。"""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _keyed(tool_input: dict, keys) -> str:
+    """按顺序取首个非空字符串值（跨宿主字段名容错）。"""
+    for key in keys:
+        v = tool_input.get(key)
+        if isinstance(v, str) and v:
+            return v
+    return ""
+
+
+def _merged(tool_input: dict, path: str):
+    """返回 `(待判定全文, 改前全文|None, 片段|'')`。
+
+    片段写（`Edit`/`replace_in_file`）只带 `new_string`/`new_str`，**直接当全文会把
+    「改一行正文 / 勾一条步骤」误判为「缺核心节」而拒绝**——而本钩子又要求收尾把
+    步骤勾完，等于自相矛盾。故与 `err_entry_guard._merged_content` 同构：
+    1) `content` 在场 ⇒ 整文件语义，直接用（片段字段置空）；
+    2) 目标存在且 `old_string` 可定位 ⇒ 用「文件内容替换后」的结果；
+    3) 目标存在但片段无法定位 ⇒ 以磁盘当前内容为准（核心节是文件自身属性）；
+    4) 目标不存在 ⇒ 片段即全文（按整文件语义判定）。
+    """
+    content = _keyed(tool_input, ("content", "text"))
+    if content:
+        return content, None, ""
+    frag = _keyed(tool_input, ("new_string", "new_str", "newText", "new_text"))
+    if not os.path.isfile(path):
+        # 目标不存在：只有 `content`（整文件）才可判定；纯片段无法还原全文，
+        # 放行交由写工具自身报「文件不存在」，避免用「缺核心节」误导真因。
+        return "", None, ""
+    cur = _read_text(path)
+    old = _keyed(tool_input, ("old_string", "old_str", "oldText", "old_text"))
+    if old and frag:
+        nl = "\r\n" if "\r\n" in cur else "\n"
+        for o, n in ((old, frag),
+                     (old.replace("\r\n", "\n").replace("\n", nl),
+                      frag.replace("\r\n", "\n").replace("\n", nl))):
+            if o and o in cur:
+                return cur.replace(o, n, 1), cur, frag
+    return cur, cur, frag
+
+
+def _violations(text: str, done_check: bool):
+    """返回 `(缺节, 内容不达标项)`；列表皆空＝达标。
+
+    缺节判定必须走 `_sections()` 的标题解析：旧实现用全文裸子串 `s not in text`，
+    正文里写一句「需含 ## 目标 / ## 步骤 / ## 验证方式」就能让空壳 plan 过闸
+    （`_density_problems` 又只判已存在的节）——两句叠加即整道门失效。
+    """
+    sections = _sections(text)
+    titles = [t for t, _body in sections]
+    missing = [s for s in REQUIRED if not any(t.startswith(s) for t in titles)]
+    thin = _density_problems(sections)
+    if done_check:
+        thin = thin + _done_problems(sections)
+    return missing, thin
+
+
 def main():
     _fix_stdout_encoding()
     data, _err = LC.read_stdin_payload()
@@ -177,22 +249,26 @@ def main():
     if "plan" not in [p.lower() for p in parts] or not parts[-1].endswith("_plan.md"):
         return 0
 
-    content = ""
-    for key in ("content", "new_str", "new_string", "text"):
-        v = tool_input.get(key)
-        if isinstance(v, str) and v:
-            content = v
-            break
+    content, before, frag = _merged(tool_input, path)
     if not content or _has_allow_mark(content):
         return 0
 
-    sections = _sections(content)
-    missing = [s for s in REQUIRED if s not in content]
-    thin = _density_problems(sections) + _done_problems(sections)
+    # 完成态兑现只在「整文件写入」或「片段声明完成」时核：片段改无关行时不应被
+    # 存量状态连带拒绝（否则勾选与改正文互斥）。
+    done_check = (not frag) or (DONE_MARK in frag)
+    missing, thin = _violations(content, done_check)
+
+    # 片段写 + 目标已存在：只拦「把合规 plan 改坏」，存量本就不达标时不锁死。
+    if frag and before is not None and (missing or thin):
+        b_missing, b_thin = _violations(before, done_check)
+        if b_missing or b_thin:
+            return 0
+
     if not missing and not thin:
         return 0
 
-    advisory = [s for s in ADVISORY if s not in content]
+    titles = [t for t, _b in _sections(content)]
+    advisory = [s for s in ADVISORY if not any(t.startswith(s) for t in titles)]
     print("[PLAN-QUALITY] 拒绝写入未达标的计划：" + path)
     if missing:
         print("推理链外化核心节缺失：" + "、".join(missing))

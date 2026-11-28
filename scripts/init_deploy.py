@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """初始化部署器（**工具**，面向技能使用者在其自有机器上运行）：探测工具 → 生成计划 → 幂等部署 hooks → 校验。
 
 位置说明：本脚本是**主动调用的工具**，位于 `scripts/`（与 `build_graph.py` 同级），
@@ -517,14 +521,22 @@ def build_report(args):
     if args.copy_to_project and root and not root_is_skill and plan:
         dest_dir = os.path.join(root, args.copy_rel)
         copied, skip_files = [], []
+        # 运行时依赖必须随注册脚本一起复制：所有钩子顶层 `import ledger_common`，
+        # `step_ref_guard` 还以子进程调用 `step_ref_check.py`。只复制注册脚本会让
+        # 部署副本全部 ModuleNotFoundError（实测 rc=1），而 verify_config 只验存在 ⇒ 假绿。
+        copy_names = list(names) + [d for d in ("ledger_common.py", "step_ref_check.py")
+                                    if d not in names]
         try:
             os.makedirs(dest_dir, exist_ok=True)
-            for n in names:
+            for n in copy_names:
+                src = os.path.join(hooks_dir, n)
+                if not os.path.isfile(src):
+                    continue
                 dst = os.path.join(dest_dir, n)
                 if os.path.exists(dst):
                     skip_files.append(n)
                     continue
-                shutil.copy2(os.path.join(hooks_dir, n), dst)
+                shutil.copy2(src, dst)
                 copied.append(n)
             eff_hooks_dir = dest_dir
             rp["copied"], rp["copy_skipped"] = copied, skip_files

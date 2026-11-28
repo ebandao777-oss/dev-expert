@@ -2,6 +2,30 @@
 
 本文件记录 dev-expert（编程专家.Skill）对外可见的变更；版本号以 `SKILL.md` frontmatter 为唯一来源，条目按版本倒序。
 
+## 2.2.6 — 2026-11-28
+
+### 修复
+
+- `precheck_on_write` / `errors_dup_guard` / `errors_recall_guard`：内容键改为并集（新增 `new_string` / `newText` 等），修「Edit 类宿主只给 `new_string` 时取不到内容 ⇒ 整层写入前检查静默放行」。
+- `plan_quality_guard`：片段写改按「合并后全文」判定（`old_string` 可定位则替换，否则取磁盘当前内容），修「勾选一条步骤 / 改一行正文被误判为缺核心节」；目标文件不存在时不再报「缺核心节」误导真因。
+- `err_entry_guard`：`type` / `category` / `quality` / `utility` 值域与「决策失败型三栏」改为「新建全检、编辑只检本次片段写到的键」，修存量条目（如 `category: 其他` 无括注）连改正文都被拒的锁死问题。
+- `plan_guard`：`Plan` / `plan` 目录名大小写不敏感（修大小写敏感盘上门禁静默失效）；拦截提示改为指出实际目录与计划数，不再只给泛化文案。
+- `hooks.json`：4 条命令类 matcher 追加 `PowerShell`，Windows 宿主下 `cmd_hygiene_guard` / `capture_learning` / `step_ref_guard` / `measure_advisor` 恢复触发。
+
+### 文档与打包
+
+- `hooks/`、`scripts/` 下 45 个 `.py` 增加版权 / 许可头（`SPDX-License-Identifier: GPL-3.0-or-later`），正文与行尾零改动。
+- `README.md` 平台表补「Windows PowerShell 家族」行并补 `PowerShell` 入并集示例；`references/routing.md` 补 `plan_guard` 与档位豁免的边界条（档位豁免只免三池）。
+
+### 复审修复（多代理只读审核后实测复现）
+
+- `init_deploy.py`：`--copy-to-project` 复制清单补运行时依赖（`ledger_common.py` / `step_ref_check.py`）——此前只复制 28 个注册脚本，部署副本全部 `ModuleNotFoundError`，而 `verify_config` 只验存在 ⇒ 校验仍显示通过（假绿）。
+- `plan_quality_guard`：缺节判定改走标题结构解析，修「正文写一句『需含 ## 目标 / ## 步骤 / ## 验证方式』即可让空壳 plan 过闸」。
+- `cms_risk_check`：块注释剥离改走 `ledger_common.strip_block_comments` 单源，修「注释掉的示例代码（如 `include($_GET['page'])`）被报 CMS 高危」。
+- `success_entry_guard`：值域校验与 `err_entry_guard` 对齐（新建全检、编辑只检本次片段写到的键；编号占用编辑自身豁免），修存量 SUC 条目被锁死。
+- `precheck_on_write`：调试残留提示改回传函数名（原回传正则源码 `var_\s*dump\s*\(`）；`capture_learning` 去掉裸 `assert` 子串误报（改 `AssertionError`）；`errors_dup_guard` / `errors_recall_guard` 内容键补 `text` / `newText` / `fileText`。
+- 文档口径：`FAQ.md` 的 SQL 扩展名（13→14）与 Java 规则数（6→7）；`README.md` / `FAQ.md` 不再写死 selfcheck 输出段数（列全 `docs`/`version`/`hooks`/`silent`/`probe`/`contract`）；`SKILL.md` 成果门槛改为指向 `error-ledger.md` 真源，不再内联单条件。
+
 ## 2.2.2 — 2026-11-20
 
 ### 修复

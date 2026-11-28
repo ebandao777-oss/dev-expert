@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse hook (GLOBAL): 命令卫生守卫——拦下「注定失败或污染产物」的命令写法。
 
 背景：本包错误册已记录两类由**命令写法**（而非逻辑）导致的返工，且二者都在命令执行前

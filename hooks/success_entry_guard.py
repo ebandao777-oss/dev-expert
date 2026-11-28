@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse: 正样本册（success/）写入守卫——与 `err_entry_guard.py` 对称。
 
 校验（命中任一即 exit 2 拒绝，理由经 stdout 回传）：
@@ -70,6 +74,7 @@ def main():
 
     errs = []
     is_new = not os.path.isfile(path)
+    frag = content                            # 片段/全文原文（值域校验的「是否触及」判据）
     _edit_intent = bool(_field(payload, ("old_str", "old_string", "oldText", "old_text"))
                         or _field(payload, ("new_str", "new_string", "newText", "new_text")))
     if is_new and _edit_intent:
@@ -81,6 +86,15 @@ def main():
         if fm is None:
             errs.append("缺 YAML front-matter（新建与编辑均须有）")
         else:
+            def _touched(key):
+                """本次写入是否触及该字段：新建恒真；编辑只认片段里写到的键。
+
+                与 `err_entry_guard._touched` 同口径——存量条目按早期口径录入（如 utility
+                非法档位）时，对编辑也强制值域会把它永久锁死（改正文都改不了）。
+                """
+                return is_new or bool(re.search(
+                    r'(?m)^\s*(?:[>\-*]\s*)?' + re.escape(key) + r'\s*[:：]', frag))
+
             if is_new:
                 for k in FM_KEYS:
                     if not fm.get(k):
@@ -107,15 +121,17 @@ def main():
             if not u:
                 m = re.search(r'(?:^|\n)\s*(?:[>\-*]\s*)?utility\s*[:：]\s*([^\n]+)', content)
                 u = m.group(1).strip() if m else ""
-            if u and LC.strip_paren(u) not in VALID_UTILITY:
+            if u and (is_new or _touched("utility")) and LC.strip_paren(u) not in VALID_UTILITY:
                 errs.append("utility 取值非法: %s（须为 %s 之一）"
                             % (LC.strip_paren(u), "/".join(VALID_UTILITY)))
             eid = fm.get("suc", "")
             m = re.match(r'^SUC-(\d+)$', eid)
-            if m and is_new:
+            if m:
                 n = int(m.group(1))
-                used = LC.ids_used('suc')
-                if n in used:
+                mb = re.match(r'^SUC-(\d+)\.md$', os.path.basename(path))
+                same = bool(mb and int(mb.group(1)) == n)
+                # 与 err_entry_guard 同口径：编辑自身条目时豁免本条编号（只比数值不拼串）
+                if n in LC.ids_used('suc') and not same:
                     errs.append("编号已占用: %s（用 scripts/err_next_id.py --book suc 取号）"
                                 % eid)
 

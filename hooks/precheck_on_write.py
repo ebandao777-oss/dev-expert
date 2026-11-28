@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PreToolUse hook (GLOBAL): 写入前「内容级」检查（唯一能把告警送达 Agent 的通道）。
 
 背景：PostToolUse 的任何退出码，其 stdout 都不回传 Agent；只有 PreToolUse 的
@@ -9,7 +13,7 @@ exit 2（deny）会把 stdout 作为拒绝理由回传给 Agent。故把「必�
 检查范围：
   A. PHP 语法错误：仅当 content 以 `<?` 开头（完整文件）时写临时文件跑 php -l，
      命中 Parse error → 阻断。
-  B. 调试残留：content / new_str 含输出型调试函数调用 → 阻断。
+  B. 调试残留：content / 片段键（new_string / new_str 等）含输出型调试函数调用 → 阻断。
   C. 安全组合：**危险函数 + 用户输入源（超全局）直接组合**才命中（见 SEC_PATTERNS），
      不按裸函数名判定 —— 大幅压低误报。
   D. 语言/规范类：PHP8 兼容（短标签/裸数组键/废弃函数）、性能禁则（SELECT *）、
@@ -17,7 +21,7 @@ exit 2（deny）会把 stdout 作为拒绝理由回传给 Agent。故把「必�
      `extract()` 接超全局、反射型 XSS。
 
 误报面说明：
-  - `replace_in_file` 只看到 new_str 片段 → 不涉存量；
+  - `replace_in_file` / `Edit` 只看到新片段（`new_string` / `new_str` 等键）→ 不涉存量；
   - `write_to_file` 看到 content **全文** → 若为覆盖已有文件，全文含历史代码，
     **仍可能撞上存量写法**。故保留 `hook-allow` 逃生阀，且安全项统一采用
     「组合模式」（要求危险函数与用户输入源同现），把误报压到最低。
@@ -45,6 +49,22 @@ import ledger_common as LC  # noqa: E402
 
 TARGET_EXT = ".php"
 ALLOW_MARK = "hook-allow"
+# 内容键并集（跨宿主字段名容错）：Write 类给全文，Edit/replace 类给新片段。
+# 只认 `new_str` 会让 Claude Code / CodeBuddy 的 `Edit`（old_string/new_string）取不到
+# 内容 → whole 为空 → 本钩子静默放行，整层写入前检查失效（ERR 族：键名漏配）。
+CONTENT_KEYS = ("content", "text")
+NEW_STR_KEYS = ("new_string", "new_str", "newText", "new_text")
+
+
+def _first(ti, keys):
+    """按顺序取首个非空字符串值；非字符串（dict/list/None）跳过，防下游 .strip 崩。"""
+    for k in keys:
+        v = ti.get(k)
+        if isinstance(v, str) and v:
+            return v
+    return ""
+
+
 # 拼接构造：文件文本中不出现完整函数名。PHP 函数名大小写不敏感且允许空白
 # （`Var_Dump (`/`PRINT_R (` 旧子串匹配全部漏报）——统一预编译 IGNORECASE 正则
 DEBUG_PATTERNS = (
@@ -52,6 +72,9 @@ DEBUG_PATTERNS = (
     re.compile(r"print_\s*r\s*\(", re.IGNORECASE),
     re.compile(r"var_\s*export\s*\(", re.IGNORECASE),
 )
+# 与上表逐位对应的显示名：回传 Agent 的应是函数名，而不是正则源码
+# （旧实现直接 join `p.pattern`，被拦时看到的是 `var_\s*dump\s*\(`，无法照它改代码）。
+DEBUG_LABELS = ("var_dump(", "print_r(", "var_export(")
 
 # --- C. 安全组合模式：「危险函数 + 用户输入源（超全局）」直接组合才命中 ---
 # 刻意不含 XSS（echo 型）、模板注入、SQL 拼接三类 —— 它们对既有代码误报面大，
@@ -361,7 +384,7 @@ MAX_DIFF_BYTES = 1024 * 1024  # 超限退化为全文，避免大文件读取拖
 def new_lines_of(ti, path):
     """提取「本次新增的文本」——只检新增，避免覆盖写入时把历史存量当新问题。
 
-    - `replace_in_file` → `new_str`（片段，天然只含本次改动）
+    - `replace_in_file` / `Edit` → 片段键（`new_string` / `new_str` 等，天然只含本次改动）
     - `write_to_file` 且目标**已存在** → 与磁盘旧文件 diff，取 `+` 行
     - `write_to_file` 且目标**不存在** → `content` 全文（新建文件）
     返回 `(文本, 说明, 行号表)`：行号表为各新增行在**目标文件**中的真实行号
@@ -369,8 +392,8 @@ def new_lines_of(ti, path):
     拒绝理由里的「行 N」是片段内序号，Agent 按它去目标文件定位会找错位置。
     读旧文件失败或超限 → 退化为全文并标注（不静默漏检）。
     """
-    content = ti.get("content") or ""
-    new_str = ti.get("new_str") or ""
+    content = _first(ti, CONTENT_KEYS)
+    new_str = _first(ti, NEW_STR_KEYS)
     if new_str:
         return new_str, "replace 片段", None
     if not content:
@@ -422,8 +445,8 @@ def main():
     if not path or not path.lower().endswith(TARGET_EXT):
         return 0
 
-    content = ti.get("content") or ""
-    new_str = ti.get("new_str") or ""
+    content = _first(ti, CONTENT_KEYS)
+    new_str = _first(ti, NEW_STR_KEYS)
     whole = content if content else new_str
     if not whole:
         return 0
@@ -437,7 +460,7 @@ def main():
 
     problems = []
 
-    hit = [p.pattern for p in DEBUG_PATTERNS if p.search(scanned)]
+    hit = [DEBUG_LABELS[i] for i, p in enumerate(DEBUG_PATTERNS) if p.search(scanned)]
     if hit:
         problems.append("调试残留：%s（代码质量）" % "、".join(hit))
 

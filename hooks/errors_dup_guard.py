@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """PostToolUse hook (GLOBAL, 非阻断): 新建/追加踩坑册条目前查重，防近重复。
 
 补 errors_recall_guard 显式跳过记忆区写留下的去重缝：
@@ -125,7 +129,10 @@ def main():
     m = re.search(r"err-(\d+)\.md$", low)
     if m:
         self_id = "ERR-" + m.group(1)
-    content = (tool_input.get("content") or tool_input.get("new_str") or "")
+    # 键名并集：Edit 类宿主给 `new_string`，只认 new_str 会取空 → 查重静默失效
+    content = (tool_input.get("content") or tool_input.get("new_string")
+               or tool_input.get("new_str") or tool_input.get("text")
+               or tool_input.get("newText") or tool_input.get("fileText") or "")
     cm = re.search(r"ERR-(\d+)", content, re.IGNORECASE)
     if cm and not self_id:
         self_id = "ERR-" + cm.group(1)

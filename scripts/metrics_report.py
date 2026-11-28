@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Copyright (C) 2026 智慧&半岛 · https://www.52yuer.cn
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 本文件是 dev-expert（编程专家.Skill）的一部分：可依 GPL-3.0-or-later 再分发与修改，
+# 但不提供任何担保；完整条款见包根 LICENSE.txt 或 https://www.gnu.org/licenses/。
 """结果指标只读聚合（M1-M10 / R1 / R1-SUC / M9 / M9-SUC / M10）。
 
 口径与 `references/error-ledger.md` 同源；判据（升格/归档/退役/反哺/阈值/计划状态）
