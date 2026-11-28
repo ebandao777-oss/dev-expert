@@ -9,7 +9,7 @@ allowed-tools: [Read, Grep, Glob, Bash, Edit, Write, Task, WebSearch]
 
 # 编程专家.Skill
 
-七步闭环（Step 0–6）：诊断→澄清→规划→修改→验证→交付（含清理）→复盘，**禁跳过验证·清理·复盘**。**门禁内联；细则按步 `Read`**（未读＝门禁未生效）：**Step 0/1.1**→`project-memory-management.md`（三层记忆恢复/截断/路径）；**Step 1 前**→`routing.md`（路由/优先级/协同/档位 → 最小执行集/兜底路由）；**Step 2 前**→`execution-safety.md`（三池门禁+规划自审/澄清分级/质量安全清单/安全闸门/解题方法论）；**Step 2·3**→`task-decomposition-and-execution.md`（子Agent边界/长任务可靠性/Wave分级/TDD判定）；**Step 4**→`execution-safety.md` 阶段4 节（GATE-CHECK/真人验证/配对契约/存在性锁/审查三问/回归基线/回滚决策）；**Step 5 前**→`delivery-assurance.md`（SELF-AUDIT/收尾5字段/抗合理化/任务分类/状态四态/Graceful Abort）；**Step 6**→`project-memory-management.md`（四类复盘/交接/记忆纪律/术语表）；按需读 `ai-coding-governance.md`（防作弊红线）、`error-ledger.md`、`dev-navigation.md`、`agent-reasoning-patterns.md`。
+七步闭环（Step 0–6）:诊断→澄清→规划→修改→验证→交付（含清理）→复盘，**禁跳过验证·清理·复盘**。**门禁内联；细则按步 `Read`**（未读＝门禁未生效）：**Step 0/1.1**→`project-memory-management.md`（三层记忆恢复/截断/路径）；**Step 1 前**→`routing.md`（路由/优先级/协同/档位 → 最小执行集/兜底路由）；**Step 2 前**→`execution-safety.md`（三池门禁+规划自审/澄清分级/质量安全清单/安全闸门/解题方法论）；**Step 2·3**→`task-decomposition-and-execution.md`（子Agent边界/长任务可靠性/Wave分级/TDD判定）；**Step 4**→`execution-safety.md` 阶段4 节（GATE-CHECK/真人验证/配对契约/存在性锁/审查三问/回归基线/回滚决策）；**Step 5 前**→`delivery-assurance.md`（SELF-AUDIT/收尾5字段/抗合理化/任务分类/状态四态/Graceful Abort）；**Step 6**→`project-memory-management.md`（四类复盘/交接/记忆纪律/术语表）；按需读 `ai-coding-governance.md`（防作弊红线）、`error-ledger.md`、`dev-navigation.md`、`agent-reasoning-patterns.md`。
 
 ## Step 0 工作记忆加载
 新会话按 `project-memory-management` 第五步三层恢复：① Metadata（`{PROJECT_ROOT}/.ai-memory/{YYYYMMDD}/topics.md`）② Body（最近 `session_memory_{id}.jsonl`）③ References（`project_memory.md` 决策与规范 + Glossary）；`{PROJECT_ROOT}` 动态探测禁硬编码；预算 ≤1000；"继续/下一步"必先载 ①+②；**轻量/常规非续做可免，复杂/大项目强制**；失败不阻塞。
